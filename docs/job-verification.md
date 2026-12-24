@@ -146,9 +146,10 @@ with verification or reassessment output.
 
 ## Next: source persistence
 
-Phase 3 can migrate PostgreSQL to the compound provider/board/external_id key,
-persist job lifecycle status and store known boards for subsequent refreshes.
-The existing n8n workflow and legacy numeric Greenhouse ID schema are unchanged.
+Phase 3 adds an isolated multi-ATS storage schema and a local psql-based report
+importer; see [PostgreSQL setup](postgresql-storage.md). The existing n8n workflow
+and legacy numeric Greenhouse ID schema are unchanged. No live database writes
+occur unless the importer is explicitly executed.
 
 ## References
 
