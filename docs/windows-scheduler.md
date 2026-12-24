@@ -99,9 +99,8 @@ this does not delete the database, files or credentials.
 
 The Python noninteractive flags and credential isolation have offline tests.
 The user validated the restricted database login and successful no-prompt
-wrapper execution on Windows, after a DACL-only permission fix. The user also
-registered and confirmed the next scheduled run time. The first automatic
-scheduled execution still needs validation. No schedule
+wrapper execution on Windows, after a DACL-only permission fix. Task registration
+and the first automatic scheduled execution still need validation. No schedule
 is installed by installing or pulling this repository. The new importer uses
 a transaction-scoped advisory lock, so the role does not need update/delete
 rights on history tables; do not concurrently run an older importer version.
@@ -110,3 +109,10 @@ rights on history tables; do not concurrently run an older importer version.
 - [Task Scheduler principal](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
 - [Task Scheduler settings](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasksettingsset)
 - [PostgreSQL password file](https://www.postgresql.org/docs/17/libpq-pgpass.html)
+
+## Optional Telegram digest
+
+After registering the task, enable private Telegram notifications using
+[Phase 5 — Telegram notifications](telegram-notifications.md). No task
+re-registration is needed; the wrapper automatically uses the paired
+credential if present. Pairing sends a test message without searching jobs.
