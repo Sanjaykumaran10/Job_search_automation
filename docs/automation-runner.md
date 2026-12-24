@@ -85,8 +85,8 @@ not deleted or overwritten when another run begins.
 
 ## Scheduling comes next
 
-This version deliberately retains the interactive database password prompt.
-Do not install it as an unattended scheduled task yet. First validate a live
-manual run, then configure a restricted database role and unattended credential
-storage, and choose Windows Task Scheduler or n8n. The local computer and database
-must be available at execution time.
+The normal manual command retains the interactive database password prompt.
+For Windows Task Scheduler, follow [Windows scheduler setup](windows-scheduler.md)
+for the restricted database role, DPAPI-protected credentials and no-prompt
+wrapper. Test the wrapper before registering a task. The local computer and
+database must be available at execution time.
