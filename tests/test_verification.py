@@ -185,6 +185,42 @@ class MatchingTests(unittest.TestCase):
         ]:
             self.assertEqual(location_fit(post, self.profile), expected, post)
 
+    def test_india_and_worldwide_remote_location_restrictions(self):
+        profile = MatchProfile(1.7, .5, ("Bengaluru", "Bangalore", "Chennai"), "IN", True, ("Java",), ())
+        for locations, countries, title, desc, expected in [
+            (["Remote - India"], [], "Backend Engineer", "", "match"),
+            (["Remote - IN"], [], "Backend Engineer", "", "match"),
+            (["Remote - Worldwide"], [], "Backend Engineer", "", "match"),
+            (["Worldwide"], [], "Backend Engineer", "", "match"),
+            (["Remote - Ireland"], [], "Software Engineer", "", "mismatch"),
+            (["Remote - Estonia"], [], "Software Engineer", "", "mismatch"),
+            (["Remote - US only"], [], "Software Engineer", "", "mismatch"),
+            (["Remote - Europe"], [], "Software Engineer", "", "mismatch"),
+            (["Remote - APAC"], [], "Software Engineer", "", "unknown"),
+            (["Remote - India / Ireland"], [], "Software Engineer", "", "match"),
+            (["Remote - India"], ["IE"], "Software Engineer", "", "unknown"),
+            (["Remote - Worldwide except India"], [], "Software Engineer", "", "mismatch"),
+            (["Remote"], [], "Software Engineer (Remote - Worldwide (except India))", "", "mismatch"),
+            (["Remote - Worldwide"], [], "Software Engineer", "Remote work is available worldwide, excluding India.", "mismatch"),
+            (["Remote - Worldwide"], [], "Software Engineer", "Candidates must be based in Europe.", "mismatch"),
+            (["Remote"], [], "Software Engineer", "You must be based in India.", "match"),
+            (["Remote"], [], "Software Engineer", "Candidates must reside in Ireland or Estonia.", "mismatch"),
+            (["Remote"], [], "Software Engineer", "You must be based in the US to support India clients.", "mismatch"),
+            (["Remote - India"], [], "Software Engineer", "Candidates must be based in Ireland.", "unknown"),
+            (["Remote"], [], "Software Engineer", "We build products in India and serve customers worldwide.", "unknown"),
+            (["Remote"], [], "Software Engineer (Remote - Estonia)", "", "mismatch"),
+            (["Remote"], [], "Software Engineer (Remote - Worldwide)", "", "match"),
+            (["Bengaluru"], [], "Software Engineer", "", "match"),
+            (["Chennai"], [], "Software Engineer", "", "match"),
+        ]:
+            with self.subTest(locations=locations, countries=countries, title=title, desc=desc):
+                self.assertEqual(location_fit(Posting(title, locations=locations, countries=countries,
+                                                       description=desc), profile), expected)
+        disabled = MatchProfile(1.7, .5, ("Bengaluru",), "IN", False, ("Java",), ())
+        self.assertEqual(location_fit(Posting("Backend Engineer", locations=["Remote - India"]), disabled), "mismatch")
+        self.assertEqual(location_fit(Posting("Backend Engineer", locations=["Remote - India"], workplace_type="hybrid"),
+                                      profile), "unknown")
+
     def test_experience_ranges_and_skill_specific_exclusion(self):
         samples = [
             ("1+ years of experience in software development", 1),
