@@ -1,6 +1,7 @@
 """Offline tests for validated reports and safe local import script rendering."""
 import io
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -93,6 +94,31 @@ class PersistenceTests(unittest.TestCase):
                 with patch("persistence.importer.subprocess.run", side_effect=fake_run):
                     with patch("sys.stdout", new=io.StringIO()):
                         self.assertEqual(main([str(p), "--database", "localdb"]), 0)
+
+    def test_non_interactive_requires_explicit_password_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "report.json"
+            p.write_text(json.dumps(self.report))
+            with patch.dict(os.environ, {}, clear=True), patch("persistence.importer.shutil.which", return_value="psql"):
+                with patch("persistence.importer.subprocess.run", side_effect=AssertionError("no database")):
+                    with patch("sys.stdout", new=io.StringIO()), patch("sys.stderr", new=io.StringIO()):
+                        self.assertEqual(main([str(p), "--database", "localdb", "--non-interactive"]), 1)
+
+    def test_non_interactive_never_prompts_or_uses_password_environment(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, passfile = Path(d) / "report.json", Path(d) / "passfile"
+            p.write_text(json.dumps(self.report))
+            passfile.write_text("synthetic only")
+            def fake_run(cmd, **kwargs):
+                self.assertIn("-w", cmd)
+                self.assertNotIn("-W", cmd)
+                self.assertNotIn("PGPASSWORD", kwargs["env"])
+                self.assertEqual(kwargs["env"]["PGPASSFILE"], str(passfile))
+                return type("Result", (), {"returncode": 0})()
+            with patch.dict(os.environ, {"PGPASSFILE": str(passfile), "PGPASSWORD": "synthetic"}):
+                with patch("persistence.importer.shutil.which", return_value="psql"), patch("persistence.importer.subprocess.run", side_effect=fake_run):
+                    with patch("sys.stdout", new=io.StringIO()):
+                        self.assertEqual(main([str(p), "--database", "localdb", "--non-interactive"]), 0)
 
     def test_null_bytes_rejected_before_database(self):
         with self.assertRaises(ValueError):
