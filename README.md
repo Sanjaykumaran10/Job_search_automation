@@ -196,7 +196,8 @@ Stores workflow and API failures for troubleshooting.
 * Dynamic search candidate discovery and public ATS verification implemented and live-tested locally
 * Conservative title, location, experience and skill filtering
 * Additive multi-ATS PostgreSQL schema and importer implemented and validated locally
-* End-to-end runner and Windows Task Scheduler scripts implemented; live wrapper and task validation pending
+* End-to-end runner and Windows Task Scheduler scripts implemented; first automatic scheduled run pending validation
+* Optional private Telegram digest implemented; see [Telegram setup](docs/telegram-notifications.md). Live pairing pending.
 
 ### Planned
 
@@ -227,7 +228,7 @@ Build a scalable platform capable of aggregating job postings from multiple ATS 
 * Oracle Taleo Connector
 * Match Score Engine
 * Skill Recommendation Engine
-* Daily Email Report
+* Optional email report
 * Analytics Dashboard
 
 ---
@@ -262,8 +263,11 @@ persistence/
     import.sql
 automation/
     runner.py
+notifications/
+    telegram.py
 scripts/windows/
     initialize-credentials.ps1
+    initialize-telegram.ps1
     run-job-search.ps1
     register-task.ps1
 tests/
@@ -272,12 +276,14 @@ tests/
     test_verification.py
     test_persistence.py
     test_automation.py
+    test_telegram.py
 docs/
     dynamic-discovery.md
     job-verification.md
     postgresql-storage.md
     automation-runner.md
     windows-scheduler.md
+    telegram-notifications.md
 
 README.md
 ```
