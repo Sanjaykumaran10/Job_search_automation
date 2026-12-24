@@ -75,6 +75,31 @@ Additional private reports: `company-discovery.json` and
 company-board coverage, candidate counts, pending connectors and verification
 duplicates. The digest still describes the current run, not necessarily new jobs.
 
+### Add remote discovery without replacing city queries
+
+For a profile that allows remote work in its own country, use:
+
+```powershell
+py -m automation.runner --company-monitor --include-remote --max-queries 6 --max-requests 100 --no-import --dry-run
+```
+
+The opt-in flag adds one temporary search location, e.g. "Remote India or
+worldwide", keeps the existing city queries, and permits up to twice the
+original profile query cap (never above 100). The explicit command-line
+query cap still applies. Both profiles must select the same country and
+verification must allow remote work. For the current one-role,
+one-city/three-ATS-scope profile, the six-query plan covers three original
+city queries and three remote queries. The original profile file/secret is
+not edited; the effective profile is saved privately per run and changes the
+rotation fingerprint. Search hints do not establish remote eligibility:
+official posting locations and explicit residence requirements decide it.
+
+Daily remote-enabled cloud runs can use six basic Tavily queries and up to
+100 verification requests. The existing 40 board-list request and 60 company
+candidate caps remain unchanged. A very large combined candidate batch can
+exhaust the verification budget; the unverified entries are reported as
+not-checked and the run is partial, not silently treated as successful.
+
 A run may spend search credits even if verification or import subsequently
 fails; check provider usage and disable paid overage on your search account.
 The runner limits each execution, not monthly totals.
