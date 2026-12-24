@@ -6,7 +6,7 @@ and no vacancy is asserted to be open based on search snippets.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from datetime import datetime, timezone
 import html
 import json
@@ -15,9 +15,9 @@ import os
 import re
 import sys
 from typing import Callable, Iterable
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+from .providers import PROVIDERS, BraveSearch, SearchFailure, TavilySearch
 
 DEFAULT_PROFILE = Path(__file__).with_name("profile.example.json")
 SCOPES = {
@@ -36,7 +36,6 @@ ATS_HOSTS = {
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 BOARD = r"[A-Za-z0-9_.-]+"
 TRACKING = {"gclid", "fbclid", "msclkid"}
-MAX_RESPONSE_BYTES = 5_000_000
 
 
 @dataclass(frozen=True)
@@ -49,6 +48,7 @@ class Profile:
     result_count: int = 10
     max_queries: int = 12
     freshness: str | None = None
+    search_provider: str = "tavily"
 
     @classmethod
     def load(cls, path: Path) -> "Profile":
@@ -80,7 +80,10 @@ class Profile:
         freshness = raw.get("freshness")
         if freshness not in (None, "pd", "pw", "pm", "py"):
             raise ValueError("freshness must be null, pd, pw, pm or py")
-        return cls(items("roles"), items("locations"), scopes, country, lang, count, budget, freshness)
+        provider = raw.get("search_provider", "tavily")
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            raise ValueError(f"search_provider must be one of {', '.join(PROVIDERS)}")
+        return cls(items("roles"), items("locations"), scopes, country, lang, count, budget, freshness, provider)
 
 
 @dataclass(frozen=True)
@@ -190,56 +193,6 @@ def parse_candidate(result: dict, query: SearchQuery) -> Candidate | None:
     return Candidate(key, provider, board, job, canonical, title, snippet, [query.text], [raw])
 
 
-class SearchFailure(Exception):
-    def __init__(self, message: str, *, halt: bool = False):
-        super().__init__(message)
-        self.halt = halt
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-class BraveSearch:
-    ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
-
-    def __init__(self, api_key: str, profile: Profile, *, opener=None):
-        if not api_key.strip() or any(c in api_key for c in "\r\n"):
-            raise ValueError("BRAVE_SEARCH_API_KEY must be set")
-        self.api_key = api_key.strip()
-        self.profile = profile
-        self.opener = opener or build_opener(_NoRedirect())
-
-    def __call__(self, query: SearchQuery) -> list[dict]:
-        params = {"q": query.text, "count": self.profile.result_count,
-                  "country": self.profile.country, "search_lang": self.profile.search_lang}
-        if self.profile.freshness:
-            params["freshness"] = self.profile.freshness
-        request = Request(self.ENDPOINT + "?" + urlencode(params),
-                          headers={"Accept": "application/json", "X-Subscription-Token": self.api_key})
-        try:
-            with self.opener.open(request, timeout=20) as response:
-                data = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(data) > MAX_RESPONSE_BYTES:
-                raise SearchFailure("search response exceeded size limit")
-            doc = json.loads(data)
-        except HTTPError as exc:
-            raise SearchFailure(f"search API HTTP {exc.code}", halt=exc.code in (400, 401, 403, 429)) from None
-        except (URLError, TimeoutError, OSError):
-            raise SearchFailure("search API network or timeout error") from None
-        except (ValueError, UnicodeError):
-            raise SearchFailure("search API returned invalid JSON") from None
-        if not isinstance(doc, dict) or doc.get("error"):
-            raise SearchFailure("search API returned an unexpected payload")
-        web = doc.get("web")
-        if web is None:
-            return []  # Brave can omit web results when no web matches are returned.
-        if not isinstance(web, dict) or not isinstance(web.get("results"), list):
-            raise SearchFailure("search API returned an invalid web.results payload")
-        return [x for x in web["results"] if isinstance(x, dict)]
-
-
 def discover(queries: Iterable[SearchQuery], search: Callable[[SearchQuery], list[dict]]) -> dict:
     queries = list(queries)
     seen: dict[str, Candidate] = {}
@@ -293,18 +246,28 @@ def main(args: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     parser.add_argument("--query-offset", type=int, default=0, help="cycle through the query plan between runs")
+    parser.add_argument("--provider", choices=tuple(PROVIDERS), help="override the configured search provider")
+    parser.add_argument("--max-queries", type=int, help="reduce the configured per-run query limit (e.g. 1 for a first live test)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="show queries; no network or API key required")
     modes.add_argument("--demo", action="store_true", help="run with synthetic results; no network or API key required")
     parser.add_argument("--output", type=Path, help="write report to a JSON file instead of stdout")
     opts = parser.parse_args(args)
+    if opts.max_queries is not None and not 1 <= opts.max_queries <= 100:
+        parser.error("--max-queries must be between 1 and 100")
     if opts.query_offset < 0:
         parser.error("--query-offset must be non-negative")
     try:
         profile = Profile.load(opts.profile)
+        if opts.max_queries is not None:
+            profile = replace(profile, max_queries=min(opts.max_queries, profile.max_queries))
+        provider_name = opts.provider or profile.search_provider
+        provider_class = PROVIDERS[provider_name]
         queries, next_offset = select_queries(profile, opts.query_offset)
         if opts.dry_run:
-            report = {"status": "dry_run", "queries": [asdict(q) for q in queries],
+            report = {"status": "dry_run", "search_provider": provider_name,
+                      "queries": [{**asdict(q), "provider_parameters": provider_class.parameters(profile, q)}
+                                  for q in queries],
                       "queries_planned": len(queries), "next_query_offset": next_offset}
             exit_code = 0
         else:
@@ -312,9 +275,20 @@ def main(args: list[str] | None = None) -> int:
                 from .demo import demo_search
                 client = demo_search
             else:
-                client = BraveSearch(os.environ.get("BRAVE_SEARCH_API_KEY", ""), profile)
+                client = provider_class(os.environ.get(provider_class.KEY_ENV, ""), profile)
             report = discover(queries, client)
             report["mode"] = "demo" if opts.demo else "live"
+            report["search_provider"] = "demo" if opts.demo else provider_name
+            if not opts.demo:
+                report["search_requests"] = [
+                    {**asdict(q), "provider_parameters": provider_class.parameters(profile, q)}
+                    for q in queries[:report["queries_attempted"]]
+                ]
+            # This is a planning estimate, not a provider billing receipt.
+            if isinstance(client, TavilySearch):
+                report["estimated_search_credits"] = report["queries_attempted"]
+                report["provider_reported_credits"] = client.reported_credits if client.reported_usage_responses else None
+                report["provider_usage_responses"] = client.reported_usage_responses
             if opts.demo:
                 report["notice"] = "Synthetic test data only; not real job listings."
             report["next_query_offset"] = (opts.query_offset + report["queries_attempted"]) % len(generate_queries(profile))
