@@ -1,7 +1,7 @@
 # Phase 7 — Company registry and direct public board monitoring
 
-This is a controlled discovery pilot, separate from the existing daily
-Tavily workflow. It checks companies using their documented public ATS
+This module is used by the opt-in hybrid daily runner and can also be run
+independently as a controlled discovery pilot. It checks companies using their documented public ATS
 job-board list endpoints, without a search API key. It does not crawl or
 submit applications, bypass access controls, or claim all employer sites
 are supported. A company with a custom site is connector_pending until an
@@ -9,11 +9,14 @@ appropriate connector is implemented and validated.
 
 ## Registry
 
-`discovery/company_registry.json` starts with 25 companies: 20 configured
+`discovery/company_registry.json` contains 35 companies: 30 configured
 public board identities and five pending official career sites (Google,
 Amazon, Microsoft, Swiggy, Freshworks). The configured entries were
-selected from employer board pages and previously observed job listings,
-not from a live API integration test. A board migrating or failing its API
+selected from employer board pages and previously observed job listings.
+The ten added boards (Meesho, CRED, Zeta, InMobi, Glean, Twilio, Cloudflare,
+Hevo Data, SuperApp and Appian) were checked against public employer-hosted
+ATS listings; a live API pilot is required before upgrading the scheduled
+source pin. A board migrating or failing its API
 request is reported as failed, never as having no openings. Career URLs
 are evidence and display links; the monitor only requests fixed ATS APIs.
 
@@ -27,6 +30,19 @@ py -m discovery.company_monitor --dry-run --max-boards 6
 
 The default profile is verification/profile.local.json. The dry run
 lists the selected and pending boards with no network calls.
+
+To test only the ten added boards, with no Tavily credits:
+
+```powershell
+$expandedCompanyReport = "reports/company-expanded-$(Get-Date -Format yyyyMMdd_HHmmss).json"
+py -m discovery.company_monitor --offset 20 --max-boards 10 --max-requests 20 --max-candidates 60 --output $expandedCompanyReport
+```
+
+The original 20 configured boards retain their order. The standalone
+offset assumes the verification profile has not excluded a configured board.
+The daily hybrid runner previews all 30 boards and retains its existing
+40 board-request, 60 company-candidate and 90 verification-request caps.
+Larger registries need a board rotation strategy before daily integration.
 
 ```powershell
 $companyReport = "reports/company-discovery-$(Get-Date -Format yyyyMMdd_HHmmss).json"
@@ -55,11 +71,11 @@ import, Telegram send, or cloud schedule change is part of this pilot.
 Inspect results before proceeding.
 
 Use `--offset` to choose another batch; the displayed
-planned_next_board_offset is a suggested offset for the next scan. Cloud
-rotation, hybrid merging with web results, and custom employer connectors
-will follow once the board listing pilot works on the user's machine.
-The running private cloud workflow is pinned to the earlier reviewed
-source commit until explicitly upgraded.
+planned_next_board_offset is a suggested offset for the next scan. The
+hybrid runner scans all configured boards (up to 30) and combines with
+web results before verification. More employer connectors and board rotation
+remain future work. The running private cloud workflow stays pinned to a
+reviewed source commit until explicitly upgraded.
 
 ## Public API documentation
 
