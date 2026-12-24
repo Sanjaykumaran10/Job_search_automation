@@ -27,11 +27,25 @@ def gh(job=123, title="Software Engineer I", location="Bengaluru"):
 class CompanyTests(unittest.TestCase):
     def test_seed_registry_and_round_robin_selection(self):
         companies = load_registry(DEFAULT_REGISTRY)
-        self.assertEqual(len(companies),25)
-        self.assertEqual(sum(c.status=="configured" for c in companies),20)
-        selected, next_offset, eligible = choose_boards(companies, 18, 6, PROFILE)
-        self.assertEqual((next_offset, eligible), (4,20))
+        self.assertEqual(len(companies),35)
+        self.assertEqual(sum(c.status=="configured" for c in companies),30)
+        self.assertEqual(sum(c.status=="connector_pending" for c in companies),5)
+        selected, next_offset, eligible = choose_boards(companies, 28, 6, PROFILE)
+        self.assertEqual((next_offset, eligible), (4,30))
         self.assertEqual(len({c.company for c in selected}),6)
+
+    def test_expanded_registry_fits_daily_budget(self):
+        companies = load_registry(DEFAULT_REGISTRY)
+        selected, next_offset, eligible = choose_boards(companies, 0, 30, PROFILE)
+        self.assertEqual((len(selected), next_offset, eligible), (30, 0, 30))
+        # Greenhouse/Ashby use one board list; Lever may use two bounded pages.
+        self.assertLessEqual(sum(2 if c.provider in ("lever", "lever_eu") else 1
+                                 for c in selected), 40)
+        added, next_offset, _ = choose_boards(companies, 20, 10, PROFILE)
+        self.assertEqual([c.company for c in added],
+                         ["Meesho", "CRED", "Zeta", "InMobi", "Glean", "Twilio",
+                          "Cloudflare", "Hevo Data", "SuperApp", "Appian"])
+        self.assertEqual(next_offset, 0)
 
     def test_registry_rejects_wrong_url_and_duplicate_board(self):
         with tempfile.TemporaryDirectory() as tmp:
