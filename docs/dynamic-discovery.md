@@ -171,9 +171,10 @@ completion (report is still available). Zero results is a valid successful searc
 This phase is intentionally separate from the Greenhouse workflow and does not
 modify database contents. The current jobs table uses a BIGINT primary key, which
 cannot represent other providers' UUIDs or safely distinguish overlapping IDs.
-Next phase: verify discovered boards and use a provider/board/external-ID key in
+Phase 2 now verifies discovered postings through public ATS endpoints; see
+[verification setup](job-verification.md). Phase 3 will use a provider/board/external-ID key in
 a staging schema before importing canonical jobs. Until then, treat the JSON
-report as the n8n integration boundary; a self-hosted runner can invoke the CLI
+reports as the n8n integration boundary; a self-hosted runner can invoke the CLI
 and parse JSON stdout or read the output JSON file. No n8n execution or database
 migration is required to try discovery. Scheduling and credential binding are
 deliberately not enabled yet.
