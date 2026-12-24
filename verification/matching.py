@@ -103,6 +103,26 @@ _COUNTRY_ALIASES = {
     "KR": ("south korea", "korea", "kr", "kor"), "JP": ("japan", "jp"),
     "AE": ("united arab emirates", "uae", "ae"),
     "BG": ("bulgaria", "bg"),
+    "IE": ("ireland", "ie"), "EE": ("estonia", "ee"),
+    "FR": ("france", "fr"), "NL": ("netherlands", "nl"),
+    "ES": ("spain", "es"), "PT": ("portugal", "pt"),
+    "PL": ("poland", "pl"), "RO": ("romania", "ro"),
+    "CZ": ("czechia", "czech republic", "cz"), "SE": ("sweden", "se"),
+    "NO": ("norway", "no"), "FI": ("finland", "fi"), "DK": ("denmark", "dk"),
+    "CH": ("switzerland", "ch"), "AT": ("austria", "at"),
+    "BE": ("belgium", "be"), "IT": ("italy", "it"), "GR": ("greece", "gr"),
+    "HU": ("hungary", "hu"), "LT": ("lithuania", "lt"), "LV": ("latvia", "lv"),
+    "UA": ("ukraine", "ua"), "RS": ("serbia", "rs"),
+    "BR": ("brazil", "br"), "MX": ("mexico", "mx"), "AR": ("argentina", "ar"),
+    "CL": ("chile", "cl"), "CO": ("colombia", "co"),
+    "PH": ("philippines", "ph"), "ID": ("indonesia", "id"),
+    "VN": ("vietnam", "vn"), "TH": ("thailand", "th"), "MY": ("malaysia", "my"),
+    "CN": ("china", "cn"), "HK": ("hong kong", "hk"), "TW": ("taiwan", "tw"),
+    "NZ": ("new zealand", "nz"), "PK": ("pakistan", "pk"),
+    "BD": ("bangladesh", "bd"), "LK": ("sri lanka", "lk"), "NP": ("nepal", "np"),
+    "ZA": ("south africa", "za"), "EG": ("egypt", "eg"),
+    "NG": ("nigeria", "ng"), "KE": ("kenya", "ke"), "IL": ("israel", "il"),
+    "TR": ("turkey", "türkiye", "tr"), "SA": ("saudi arabia", "sa"), "QA": ("qatar", "qa"),
 }
 
 
@@ -116,44 +136,127 @@ def known_country(value: str) -> str | None:
     return None
 
 
+def _location_countries(value: str) -> set[str]:
+    """Recognize countries in structured location labels, not arbitrary prose."""
+    result = {code for code, names in _COUNTRY_ALIASES.items()
+              if any(len(name) > 2 and _contains(value, name) for name in names)}
+    if re.search(r"\bUS\b", value):
+        result.add("US")
+    if re.search(r"\bUK\b", value):
+        result.add("GB")
+    # Two-letter abbreviations are only meaningful as isolated location
+    # components; "remote in India" must not be parsed as extra countries.
+    for part in re.split(r"[,;|/()–—:-]+", value):
+        part = part.strip()
+        if re.fullmatch(r"[A-Z]{2}", part) and part in _COUNTRY_ALIASES:
+            result.add(part)
+        elif part in {"US", "UK"}:
+            result.add(known_country(part))
+    return result
+
+
+_COUNTRY_PHRASE = "(?:" + "|".join(
+    sorted({re.escape(name) for names in _COUNTRY_ALIASES.values()
+            for name in names if len(name) > 2} | {"US", "UK"}, key=len, reverse=True)) + ")(?!\\w)"
+_RESIDENCE_REQUIREMENT = re.compile(
+    r"\b(?:must\s+(?:be\s+)?(?:based|located|living|resident|reside|live)|"
+    r"required\s+to\s+(?:be\s+based|live|reside))\s+in\s+(?:the\s+)?"
+    r"(" + _COUNTRY_PHRASE + r"(?:\s*(?:,|/|\bor\b|\band\b)\s*(?:the\s+)?" + _COUNTRY_PHRASE + r")*)",
+    re.I)
+_FOREIGN_REGION_RESIDENCE = re.compile(
+    r"\b(?:must\s+(?:be\s+)?(?:based|located|living|resident|reside|live)|"
+    r"required\s+to\s+(?:be\s+based|live|reside))\s+in\s+(?:the\s+)?"
+    r"(?:europe|european union|eu|emea|north america|latin america|latam)\b", re.I)
+
+
+def _residence_requirements(description: str) -> list[set[str]]:
+    # Only explicit mandatory residence wording is evidence. A company
+    # office, customer or team mentioned elsewhere is not a restriction.
+    out = []
+    for match in _RESIDENCE_REQUIREMENT.finditer(description):
+        codes = _location_countries(match.group(1))
+        for part in re.split(r"\s*(?:,|/|\bor\b|\band\b)\s*", match.group(1), flags=re.I):
+            code = known_country(re.sub(r"^the\s+", "", part.strip(), flags=re.I))
+            if code:
+                codes.add(code)
+        if codes:
+            out.append(codes)
+    return out
+
+
 def location_fit(post: Posting, profile: MatchProfile) -> str:
     locations = [x.strip() for x in post.locations if x.strip()]
     joined = " ; ".join(locations)
     countries = {c for x in post.countries if (c := known_country(x))}
-    remote = (post.workplace_type or "").lower() == "remote" or any(
-        _contains(x, "remote") for x in locations)
+    workplace = (post.workplace_type or "").lower()
+    worldwide = any(_contains(joined, x) for x in ("worldwide", "anywhere in the world"))
+    remote = workplace == "remote" or any(_contains(x, "remote") for x in locations) or (
+        not workplace and worldwide)
     explicit_target = any(_contains(joined, city) for city in profile.locations)
     # An explicit title restriction (not a generic country mention) is
     # secondary evidence; conflicting official office data remains uncertain.
     title_restriction = re.search(
-        r"\bremote\s+(?:eligible|based)\s+in\s+([^()|;]+?)(?:\s*[)|;]|$)", post.title, re.I)
+        r"\bremote\s*(?:(?:(?:eligible|based)\s+in|in|within|from)\s+|[-–—:]\s*)([^()|;]+?)(?:\s*[)|;]|$)",
+        post.title, re.I)
+    title_countries = _location_countries(title_restriction.group(1)) if title_restriction else set()
     if title_restriction:
         title_country = known_country(title_restriction.group(1))
-        if title_country and title_country != profile.country:
-            return "unknown" if explicit_target or profile.country in countries else "mismatch"
+        if title_country in _COUNTRY_ALIASES or title_country == profile.country:
+            title_countries.add(title_country)
+        if title_countries or any(_contains(title_restriction.group(1), x)
+                                  for x in ("worldwide", "anywhere in the world", "global")):
+            remote = True
+        if title_countries and profile.country not in title_countries:
+            return "unknown" if explicit_target or profile.country in countries or profile.country in _location_countries(joined) else "mismatch"
     # A conflicting explicit country may refer to a different office;
     # the public ATS fields are not always linked precisely to each city.
     if explicit_target and countries and profile.country not in countries:
         return "unknown"
-    if explicit_target:
-        return "mismatch" if remote and not profile.allow_remote_in_country else "match"
-    if countries and profile.country not in countries:
-        return "mismatch"
     country_names = _COUNTRY_ALIASES.get(profile.country, (profile.country.lower(),))
     country_explicit = profile.country in countries or any(
         _contains(joined, name) for name in country_names if len(name) > 2)
     if remote:
         if not profile.allow_remote_in_country:
             return "mismatch"
-        if country_explicit or any(_contains(joined, x) for x in ("worldwide", "anywhere in the world", "global")):
+        if workplace in {"hybrid", "onsite", "on-site", "on site", "in-office"}:
+            return "unknown"
+        labels = _location_countries(joined)
+        label_or_title = joined + " ; " + (post.title if _contains(post.title, "remote") else "")
+        for name in country_names:
+            if len(name) > 2:
+                exclusion = re.compile(r"\b(?:except|excluding|outside(?: of)?|not available in)\s+(?:the\s+)?"
+                                       + re.escape(name) + r"(?!\w)", re.I)
+                if exclusion.search(label_or_title):
+                    return "mismatch"
+                for match in exclusion.finditer(post.description):
+                    context = post.description[max(0, match.start()-80):match.end()+40]
+                    if re.search(r"\b(?:remote|work from|applicants|candidates|residents)\b", context, re.I):
+                        return "mismatch"
+        # Broad regional labels like APAC don't by themselves confirm India.
+        foreign_region = profile.country == "IN" and any(_contains(joined, x) for x in (
+            "europe", "european union", "emea", "north america", "latin america", "latam", "EU"))
+        # Official structured fields and mandatory residence clauses can be
+        # inconsistent. Prefer manual review over a falsely eligible match.
+        eligibility_groups = [x for x in (countries, labels, title_countries) if x]
+        eligibility_groups.extend(_residence_requirements(post.description))
+        foreign_region = foreign_region or (profile.country == "IN" and
+                                             bool(_FOREIGN_REGION_RESIDENCE.search(post.description)))
+        allows = any(profile.country in group for group in eligibility_groups) or explicit_target
+        restricts = any(profile.country not in group for group in eligibility_groups)
+        if restricts:
+            return "unknown" if allows else "mismatch"
+        if foreign_region:
+            return "unknown" if allows else "mismatch"
+        explicit_global = worldwide or _contains(joined, "global") or (
+            title_restriction is not None and any(_contains(title_restriction.group(1), x)
+                for x in ("worldwide", "anywhere in the world", "global")))
+        if allows or country_explicit or explicit_global:
             return "match"
-        # Generic remote labels do not establish eligibility to work from India.
-        for code, names in _COUNTRY_ALIASES.items():
-            if code != profile.country and any(_contains(joined, n) for n in names if len(n) > 2):
-                return "mismatch"
-        if re.search(r"\b(?:US|UK|USA|UAE)\b", joined):
-            return "mismatch"
         return "unknown"
+    if explicit_target:
+        return "match"
+    if countries and profile.country not in countries:
+        return "mismatch"
     if not locations or all(x.lower() in {"unknown", "unspecified", "multiple locations", "apac", "asia", "flexible", "global"} for x in locations):
         return "unknown"
     if country_explicit and all(known_country(x) == profile.country for x in locations):
