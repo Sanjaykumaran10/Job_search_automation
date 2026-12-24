@@ -57,6 +57,34 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertFalse(self.calls)
 
+    def test_telegram_opt_in_dry_run_without_credentials(self):
+        with patch("automation.runner.telegram.send_digest") as send:
+            self.assertEqual(self.run_main(["--dry-run", "--no-import", "--telegram"], key=False), 0)
+            send.assert_not_called()
+        self.assertFalse(self.root.exists())
+
+    def test_telegram_success_after_import(self):
+        with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)):
+            with patch("automation.runner.telegram.send_digest", return_value=42) as send:
+                self.assertEqual(self.run_main(["--database", "exampledb", "--telegram"]), 0)
+        send.assert_called_once()
+        s = self.summaries()[0]
+        self.assertEqual(s["stages"]["import"], "completed")
+        self.assertEqual(s["notification"], {"channel": "telegram", "status": "accepted", "message_id": 42})
+
+    def test_telegram_failure_preserves_pipeline_and_reports(self):
+        with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)):
+            with patch("automation.runner.telegram.send_digest", side_effect=runner.telegram.TelegramError(
+                    "connection failed", outcome="delivery_unknown")) as send:
+                self.assertEqual(self.run_main(["--database", "exampledb", "--telegram"]), 2)
+        send.assert_called_once()
+        s = self.summaries()[0]
+        self.assertEqual(s["pipeline_status"], "success")
+        self.assertEqual(s["status"], "partial")
+        self.assertEqual(s["stages"]["import"], "completed")
+        self.assertEqual(s["notification"]["status"], "delivery_unknown")
+        self.assertTrue(Path(s["reports"]["verification"]).exists())
+
     def test_missing_key_prevents_any_stage(self):
         self.assertEqual(self.run_main(["--no-import"], key=False), 1)
         self.assertFalse(self.root.exists())
