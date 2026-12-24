@@ -1,0 +1,17 @@
+{
+  "experience_years": 1,
+  "stretch_years": 1,
+  "locations": [
+    "Toronto",
+    "Ottawa"
+  ],
+  "country": "CA",
+  "allow_remote_in_country": true,
+  "preferred_skills": [
+    "Java",
+    "SQL"
+  ],
+  "excluded_boards": [
+    "example-aggregator"
+  ]
+}

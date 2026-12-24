@@ -22,6 +22,49 @@ This project aims to automate that process by:
 
 ---
 
+## Dynamic discovery (Phase 1)
+
+A Python discovery engine now searches for roles and locations before any company list is required. It supports Tavily (default), Exa (Lite) and Brave as selectable search providers to find candidate postings, recognizes Greenhouse, Lever and Ashby board URLs, and deduplicates candidates into a JSON report. Results are **unverified**, not confirmed open jobs. The existing n8n/PostgreSQL workflow is unchanged.
+
+Try it without an API key:
+
+```bash
+python -m discovery.engine --dry-run
+python -m discovery.engine --demo
+python -m unittest discover -s tests -v
+```
+
+The default Tavily adapter uses basic searches only; Exa is optional and capped at 10 results per request. Preview another provider with `python -m discovery.engine --provider exa --dry-run`, or use `--max-queries 1` for a small first live test. The engine never automatically switches providers or enables paid features. For configuration, free-tier precautions, live search and limitations, see [Dynamic discovery setup](docs/dynamic-discovery.md).
+
+---
+
+## Official ATS verification (Phase 2)
+
+The verification engine reads an existing live discovery JSON report, retrieves exact public postings through Greenhouse, Lever (global/EU) and Ashby, and records the verified title, location and description. General web pages remain unverified. A conservative rules-based filter separates recommendations, manual review and rejected candidates. This step needs no search API key and performs no application submissions or database writes.
+
+```bash
+cp verification/profile.example.json verification/profile.local.json
+# Customize your local profile before verifying jobs.
+python -m verification.engine discovery-results.json --profile verification/profile.local.json --dry-run
+python -m verification.engine discovery-results.json --profile verification/profile.local.json --output verification-results.json
+```
+
+See [verification setup and limitations](docs/job-verification.md) for profile settings, request budgets, status definitions and how to reuse multiple saved reports.
+
+---
+
+## PostgreSQL storage (Phase 3)
+
+The additive `job_intel` schema supports text posting IDs across ATS providers, retains conclusive live-check history separately from matching assessments and provides a latest-jobs view. Exact report reimports are idempotent. The importer consumes full saved verification/reassessment reports using the existing local `psql` client and no new Python dependency. It does not alter the legacy public tables or infer closure from search absence. See [local PostgreSQL setup and limitations](docs/postgresql-storage.md). The migration, import transaction, repeat-import idempotency and out-of-order assessment history have been validated by the user on local PostgreSQL.
+
+---
+
+## Manual automation runner (Phase 4)
+
+`python -m automation.runner` connects discovery, ATS verification and optional local PostgreSQL import in one bounded execution. Each run saves private reports and profile snapshots, rotates the query offset after successful discovery, and keeps failed downstream reports available for recovery. Run `--dry-run` before spending search credits; see [manual runner setup](docs/automation-runner.md). Manual mode prompts for the database password. Windows Task Scheduler setup includes a restricted database role, DPAPI-protected credentials, a noninteractive wrapper and task registration script. See [Windows scheduling setup](docs/windows-scheduler.md). Test locally before registering; the repository does not install a schedule automatically.
+
+---
+
 ## Current Features
 
 ### Data Collection
@@ -150,12 +193,14 @@ Stores workflow and API failures for troubleshooting.
 
 ### In Progress
 
-* Additional ATS integrations
-* Title-based job filtering
+* Dynamic search candidate discovery and public ATS verification implemented and live-tested locally
+* Conservative title, location, experience and skill filtering
+* Additive multi-ATS PostgreSQL schema and importer implemented and validated locally
+* End-to-end runner and Windows Task Scheduler scripts implemented; live wrapper and task validation pending
 
 ### Planned
 
-* Lever integration
+* Lever/Ashby integration with the legacy persistence workflow
 * Workday integration
 * SAP SuccessFactors integration
 * Job recommendation engine
@@ -191,16 +236,48 @@ Build a scalable platform capable of aggregating job postings from multiple ATS 
 
 ```
 database/
-    companies.sql
-    jobs.sql
-    user_skills.sql
+    companies.sql.txt
+    jobs.sql.txt
+    user_skills.txt
     execution_history.sql
     error_logs.sql
+    job_intel_v1.sql
+    job_intel_runner_role.sql
 
 workflows/
-    greenhouse_workflow.json
+    Job V1.2.json
 
+discovery/
+    engine.py
+    providers.py
+    demo.py
+    profile.example.json
+verification/
+    engine.py
+    ats.py
+    matching.py
+    profile.example.json
+persistence/
+    importer.py
+    import.sql
+automation/
+    runner.py
+scripts/windows/
+    initialize-credentials.ps1
+    run-job-search.ps1
+    register-task.ps1
+tests/
+    test_discovery.py
+    test_providers.py
+    test_verification.py
+    test_persistence.py
+    test_automation.py
 docs/
+    dynamic-discovery.md
+    job-verification.md
+    postgresql-storage.md
+    automation-runner.md
+    windows-scheduler.md
 
 README.md
 ```

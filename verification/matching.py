@@ -1,0 +1,336 @@
+"""Conservative, explainable filtering of verified ATS posting data.
+
+These rules are not a hiring prediction. Unknown requirements remain review
+items; the engine never derives eligibility from search snippets.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import re
+
+from .ats import Posting
+
+DEFAULT_PROFILE = Path(__file__).with_name("profile.example.json")
+
+
+@dataclass(frozen=True)
+class MatchProfile:
+    experience_years: float
+    stretch_years: float
+    locations: tuple[str, ...]
+    country: str
+    allow_remote_in_country: bool
+    preferred_skills: tuple[str, ...]
+    excluded_boards: tuple[str, ...]
+
+    @classmethod
+    def load(cls, path: Path) -> "MatchProfile":
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            raise ValueError("verification profile must be a JSON object")
+
+        def items(name: str, *, empty: bool = False) -> tuple[str, ...]:
+            value = raw.get(name)
+            if (not isinstance(value, list) or (not empty and not value) or len(value) > 50
+                    or not all(isinstance(v, str) and 0 < len(v.strip()) <= 150 for v in value)):
+                raise ValueError(f"{name} must be a list of nonempty strings")
+            return tuple(dict.fromkeys(v.strip() for v in value))
+
+        years, stretch = raw.get("experience_years"), raw.get("stretch_years", 0.5)
+        for val, name, cap in [(years, "experience_years", 50), (stretch, "stretch_years", 3)]:
+            if type(val) not in (int, float) or not math.isfinite(val) or not 0 <= val <= cap:
+                raise ValueError(f"invalid {name}")
+        country, remote = raw.get("country"), raw.get("allow_remote_in_country", True)
+        if not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country):
+            raise ValueError("country must be a two-letter uppercase ISO code")
+        if type(remote) is not bool:
+            raise ValueError("allow_remote_in_country must be true or false")
+        return cls(float(years), float(stretch), items("locations"), country, remote,
+                   items("preferred_skills", empty=True), items("excluded_boards", empty=True))
+
+
+def _contains(haystack: str, needle: str) -> bool:
+    return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack, re.I) is not None
+
+
+# A title-based rule is deliberately narrower than a search query. It prevents
+# obvious senior or non-target jobs from appearing as recommendations.
+SENIOR = re.compile(r"\b(?:senior|sr\.?|staff|principal|lead|director|manager|architect|head|distinguished)\b"
+                    r"|\b(?:sde|software\s+(?:development\s+)?engineer|backend\s+engineer)\s*[-– ]\s*(?:iii|iv|v|[3-9])\b"
+                    r"|\bsde[3-9]\b", re.I)
+OTHER_ROLE = re.compile(r"\b(?:front[ -]?end|dev[ -]?ops|sre|site reliability|research|quality assurance|qa|"
+                        r"test engineer|data engineer|machine learning engineer|sales|pre-sales|solutions? architect|"
+                        r"support engineer|security engineer|network engineer|intern(?:ship)?|apprentice)\b", re.I)
+TARGET = re.compile(r"\b(?:software\s+(?:development\s+)?(?:engineer|developer)|back[ -]?end\s+"
+                    r"(?:software\s+)?(?:engineer|developer)|java\s+(?:software\s+)?(?:engineer|developer)|"
+                    r"sde(?:\s*[-–]?\s*[12i]{1,2})?|application developer)\b", re.I)
+FULLSTACK = re.compile(r"\bfull[ -]?stack\b", re.I)
+BACKEND_PRODUCT = re.compile(r"\bproduct\s+engineer\s*[,–—:-]?\s*back[ -]?end\b", re.I)
+APPLICATION_ENGINEER = re.compile(r"\bapplication\s+engineer\b", re.I)
+SPECIALIZED = re.compile(r"\b(?:firmware|embedded|functional safety)\b", re.I)
+
+def role_fit(title: str, description: str = "") -> str:
+    if not title.strip():
+        return "unknown"
+    if SENIOR.search(title) or OTHER_ROLE.search(title):
+        return "mismatch"
+    if FULLSTACK.search(title) or SPECIALIZED.search(title):
+        return "unknown"
+    if BACKEND_PRODUCT.search(title):
+        return "match"
+    if APPLICATION_ENGINEER.search(title):
+        # A generic application engineer may be support, implementation or
+        # development. Require explicit backend development evidence.
+        return "match" if re.search(r"\b(?:software development|backend development|backend engineering)\b", description, re.I) and re.search(r"\bback[ -]?end\b", description, re.I) else "unknown"
+    return "match" if TARGET.search(title) else "unknown"
+
+
+_COUNTRY_ALIASES = {
+    "IN": ("india", "in"), "US": ("united states", "usa", "us", "u.s."),
+    "GB": ("united kingdom", "uk", "great britain", "gb"),
+    "CA": ("canada", "ca"), "AU": ("australia", "au"),
+    "DE": ("germany", "de"), "SG": ("singapore", "sg"),
+    "KR": ("south korea", "korea", "kr", "kor"), "JP": ("japan", "jp"),
+    "AE": ("united arab emirates", "uae", "ae"),
+}
+
+
+def known_country(value: str) -> str | None:
+    value = value.strip().lower()
+    for code, names in _COUNTRY_ALIASES.items():
+        if value in names:
+            return code
+    if re.fullmatch(r"[a-z]{2}", value):
+        return value.upper()
+    return None
+
+
+def location_fit(post: Posting, profile: MatchProfile) -> str:
+    locations = [x.strip() for x in post.locations if x.strip()]
+    joined = " ; ".join(locations)
+    countries = {c for x in post.countries if (c := known_country(x))}
+    remote = (post.workplace_type or "").lower() == "remote" or any(
+        _contains(x, "remote") for x in locations)
+    explicit_target = any(_contains(joined, city) for city in profile.locations)
+    # A conflicting explicit country may refer to a different office;
+    # the public ATS fields are not always linked precisely to each city.
+    if explicit_target and countries and profile.country not in countries:
+        return "unknown"
+    if explicit_target:
+        return "mismatch" if remote and not profile.allow_remote_in_country else "match"
+    if countries and profile.country not in countries:
+        return "mismatch"
+    country_names = _COUNTRY_ALIASES.get(profile.country, (profile.country.lower(),))
+    country_explicit = profile.country in countries or any(
+        _contains(joined, name) for name in country_names if len(name) > 2)
+    if remote:
+        if not profile.allow_remote_in_country:
+            return "mismatch"
+        if country_explicit or any(_contains(joined, x) for x in ("worldwide", "anywhere in the world", "global")):
+            return "match"
+        # Generic remote labels do not establish eligibility to work from India.
+        for code, names in _COUNTRY_ALIASES.items():
+            if code != profile.country and any(_contains(joined, n) for n in names if len(n) > 2):
+                return "mismatch"
+        if re.search(r"\b(?:US|UK|USA|UAE)\b", joined):
+            return "mismatch"
+        return "unknown"
+    if not locations or all(x.lower() in {"unknown", "unspecified", "multiple locations", "apac", "asia", "flexible", "global"} for x in locations):
+        return "unknown"
+    if country_explicit and all(known_country(x) == profile.country for x in locations):
+        return "unknown"  # India alone is not a confirmed desired office.
+    if country_explicit and not any(_contains(joined, city) for city in profile.locations):
+        if any(_contains(joined, city) for city in ("Pune", "Hyderabad", "Mumbai", "Delhi", "Gurugram",
+                                                    "Gurgaon", "Noida", "Kolkata", "Ahmedabad", "Kochi")):
+            return "mismatch"
+        # Country-only or broad office data should not be turned into a false rejection.
+        return "unknown"
+    return "mismatch"
+
+
+YEARS = re.compile(r"(?<![\w.])(?P<minimum>\d{1,2}(?:\.\d+)?)\s*"
+                   r"(?:(?:[-–—]|to)\s*(?P<maximum>\d{1,2}(?:\.\d+)?)\s*|\+\s*)?"
+                   r"(?:years?|yrs?)\b", re.I)
+GENERAL_EXPERIENCE = re.compile(r"\b(?:software|backend|back-end|full-stack|full stack)\s+(?:engineering|development|developer|engineer|experience)"
+                                r"|\b(?:professional|industry|relevant|work|commercial|overall)\s+(?:coding\s+)?experience\b"
+                                r"|\bexperience\s+(?:in|as)\s+(?:a\s+)?(?:software|backend|back-end|full-stack|full stack|the position offered)\b",
+                                re.I)
+ROLE_SPECIFIC_EXPERIENCE = re.compile(
+    r"experience\s+(?:in|with)\s+(?:java|python|c\+\+|c#|golang|go|javascript|typescript|ruby|rust|kotlin|scala|swift|php|\.net)\s+(?:application\s+|software\s+)?(?:development|engineering|programming)\b", re.I)
+ON_JOB_EXPERIENCE = re.compile(r"(?:on[ -]the[ -]job\s+experience|experience\s+(?:in\s+)?(?:the\s+)?(?:shipping|building|developing|delivering)\s+(?:enterprise\s+)?software)\b", re.I)
+LEVEL_LABEL = re.compile(r"\b(junior|entry[ -]level|mid[ -]level|senior|staff|principal|lead)\s*:", re.I)
+PREFERENCE = re.compile(r"\b(?:preferred|preferably|recommended|nice to have|bonus|desirable|a plus|ideally)\b", re.I)
+ROLE_SECTION = re.compile(
+    r"(?:job description|job summary|job overview|job details|about (?:the|this) (?:role|job|position)|"
+    r"(?:role|position) (?:overview|summary|description|details)|your role|the role|"
+    r"(?:key |job )?responsibilities|what you(?:'ll|’ll| will) do|what (?:you|we) bring|"
+    r"what we(?:'re|’re| are) looking for|the opportunity)", re.I)
+HIRING_INTRO = re.compile(
+    r"^\s*(?:we(?:'re|’re| are) (?:looking for|seeking|hiring)|"
+    r"we (?:seek|are recruiting)|the ideal candidate (?:has|will have|should have))\b", re.I)
+
+
+def extract_experience(description: str) -> list[dict]:
+    """Extract general and explicitly role-specific experience evidence.
+
+    A programming-language development requirement is reported separately;
+    unrelated tool usage, company history and optional qualifications do not
+    become an overall required minimum.
+    """
+    evidence: list[dict] = []
+    section = ""
+    for line in description.splitlines():
+        low = line.strip().lower().strip(":# -")
+        if len(low) < 75 and not YEARS.search(low):
+            if re.fullmatch(r"(?:preferred|desired|bonus|nice.to.have)(?:\s+\w+){0,5}", low):
+                section = "preferred"
+            elif re.fullmatch(r"(?:requirements|qualifications|required|minimum|what you.ll need|who you are|what we require)(?:\s+\w+){0,5}", low):
+                section = "required"
+            elif ROLE_SECTION.fullmatch(low):
+                section = "required"
+            elif re.fullmatch(r"(?:about us|about the company|benefits|perks|what we offer)(?:\s+\w+){0,5}", low):
+                section = "other"
+        if section == "other":
+            # Some ATS descriptions concatenate company marketing and the job
+            # overview without a heading. A clear hiring introduction can
+            # start a new job section; company history itself remains ignored.
+            if HIRING_INTRO.match(line) and re.search(r"\b(?:software|backend|engineer|developer|candidate)\b", line[:160], re.I):
+                section = "required"
+            else:
+                continue
+        for match in YEARS.finditer(line):
+            before = line[max(0, match.start()-75):match.start()]
+            after = line[match.end():match.end()+100]
+            context = (before + match.group() + after).strip()
+            # A numeric duration is not automatically an experience requirement.
+            after_experience = re.sub(r"^[\s'’.,-]+", "", after)
+            after_experience = re.split(r"[.;!?](?:\s|$)", after_experience, maxsplit=1)[0].strip()
+            after_experience = re.sub(r"^(?:of\s+)?(?:(?:hands.on|relevant|professional|practical|commercial|full.time)\s+)*",
+                                      "", after_experience, flags=re.I)
+            explicit_prefix = re.search(r"\b(?:experience|experience required|years of experience)\s*[:=]\s*$", before, re.I)
+            general = GENERAL_EXPERIENCE.match(after_experience)
+            generic = re.match(r"experience(?:\s*[,]|\s*$)", after_experience, re.I)
+            explicit_position = re.match(r"(?:of\s+)?experience\s+in\s+the\s+position\s+offered", after_experience, re.I)
+            role_specific = ROLE_SPECIFIC_EXPERIENCE.match(after_experience)
+            on_job = ON_JOB_EXPERIENCE.match(after_experience)
+            if not (explicit_prefix or general or generic or explicit_position or role_specific or on_job):
+                continue
+            if re.search(r"\b(?:our company|we have|founded|our team has|company has|founders? have)\b", before, re.I):
+                continue
+            minimum = float(match.group("minimum"))
+            maximum = float(match.group("maximum")) if match.group("maximum") else None
+            if minimum > 50 or (maximum is not None and (maximum < minimum or maximum > 50)):
+                continue
+            # Bound optional language to the numeric requirement itself. A
+            # later ", ideally with Java" describes a skill preference, not
+            # an optional overall years requirement.
+            prefix_clause = re.split(r"[,;.!?](?:\s|$)", before)[-1]
+            suffix_clause = re.split(r"[,;.!?](?:\s|$)", after_experience, maxsplit=1)[0]
+            preferred = section == "preferred" or bool(PREFERENCE.search(prefix_clause) or PREFERENCE.search(suffix_clause))
+            kind = "preferred" if preferred else "role_specific" if role_specific else "required_or_stated"
+            rec = {"minimum_years": minimum, "maximum_years": maximum,
+                   "kind": kind, "evidence": context[:240]}
+            if rec not in evidence:
+                evidence.append(rec)
+    return evidence[:20]
+
+
+def ambiguous_experience(description: str) -> bool:
+    """Do not collapse distinct advertised levels or alternative paths."""
+    levels = {m.group(1).lower() for m in LEVEL_LABEL.finditer(description)}
+    if len(levels) > 1:
+        return True
+    for line in description.splitlines():
+        matches = list(YEARS.finditer(line))
+        if len(matches) > 1 and any(re.search(r"\bor\b", line[a.end():b.start()], re.I)
+                                    for a, b in zip(matches, matches[1:])):
+            return True
+    return False
+
+
+def skill_hits(description: str, preferred: tuple[str, ...]) -> list[str]:
+    hits = []
+    for skill in preferred:
+        if skill.lower() in {"rest api", "rest apis"}:
+            matched = re.search(r"\brest(?:ful)?\s+apis?\b", description, re.I)
+        else:
+            matched = _contains(description, skill)
+        if matched:
+            hits.append(skill)
+    return hits
+
+
+def assess(post: Posting, profile: MatchProfile) -> dict:
+    role = role_fit(post.title, post.description)
+    location = location_fit(post, profile)
+    evidence = extract_experience(post.description)
+    mins = [e["minimum_years"] for e in evidence if e["kind"] == "required_or_stated"]
+    role_mins = [e["minimum_years"] for e in evidence if e["kind"] == "role_specific"]
+    ambiguous = ambiguous_experience(post.description)
+    minimum = max(mins) if mins and not ambiguous else None
+    role_minimum = max(role_mins) if role_mins and not ambiguous else None
+    if minimum is None:
+        exp = "unknown"
+    elif minimum <= profile.experience_years:
+        exp = "match"
+    elif minimum <= profile.experience_years + profile.stretch_years:
+        exp = "stretch"
+    else:
+        exp = "mismatch"
+    hits = skill_hits(post.description, profile.preferred_skills)
+    reasons = []
+    hard_mismatch = False
+    if role == "mismatch":
+        hard_mismatch = True
+        reasons.append("Title indicates a senior or non-target role")
+    elif role != "match":
+        reasons.append("Target role not established by title")
+    if location == "mismatch":
+        hard_mismatch = True
+        reasons.append("Published location is outside the selected locations")
+    elif location != "match":
+        reasons.append("Preferred location or remote-country eligibility not established")
+    if role_minimum is not None and role_minimum > profile.experience_years + profile.stretch_years:
+        hard_mismatch = True
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) exceeds your configured total experience range")
+    elif role_minimum is not None and role_minimum > profile.experience_years:
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) is a stretch")
+    elif role_minimum is not None:
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) needs role-specific verification")
+    if ambiguous:
+        reasons.append("Multiple qualification levels or alternative experience paths require manual review")
+    elif exp == "mismatch":
+        hard_mismatch = True
+        reasons.append(f"Stated overall minimum experience ({minimum:g} years) exceeds your configured range")
+    elif exp == "stretch":
+        reasons.append(f"Stated overall minimum ({minimum:g} years) is a stretch")
+    elif exp == "unknown":
+        reasons.append("Overall years of required experience not confidently extracted")
+    if post.employment_type and re.search(r"\b(?:intern|internship|part[ -]?time|temporary)\b", post.employment_type, re.I):
+        hard_mismatch = True
+        reasons.append("Employment type is outside full-time target")
+    elif post.employment_type and re.search(r"\b(?:contract|contractor)\b", post.employment_type, re.I):
+        reasons.append("Contract role needs manual review")
+    if not post.description:
+        reasons.append("No usable official job description")
+    elif profile.preferred_skills and not hits:
+        reasons.append("No configured preferred skill found in official description")
+    if hard_mismatch:
+        decision = "filtered"
+    elif reasons:
+        decision = "review"
+    else:
+        decision = "recommended"
+        reasons.append("Title, published location, extracted experience and preferred skills match configured rules")
+    review_category = None
+    if decision == "review":
+        review_category = "stretch_only" if exp == "stretch" and len(reasons) == 1 else (
+            "stretch_and_uncertain" if exp == "stretch" or (role_minimum is not None and role_minimum > profile.experience_years)
+            else "uncertain")
+    return {"decision": decision, "reasons": reasons, "role_fit": role,
+            "location_fit": location, "experience_fit": exp, "minimum_experience_years": minimum,
+            "minimum_role_experience_years": role_minimum, "experience_ambiguous": ambiguous,
+            "experience_evidence": evidence, "matched_skills": hits, "review_category": review_category}
