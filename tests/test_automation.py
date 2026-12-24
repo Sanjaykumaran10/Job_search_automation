@@ -72,6 +72,22 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(all(s["stages"]["import"] == "completed" for s in self.summaries()))
         self.assertFalse((self.root / "run.lock").exists())
 
+    def test_non_interactive_preflight_before_discovery(self):
+        self.assertEqual(self.run_main(["--database", "exampledb", "--non-interactive"]), 1)
+        self.assertFalse(self.calls)
+
+    def test_non_interactive_runner_passes_flag_only_to_import(self):
+        passfile = Path(self.temp.name) / "passfile"
+        passfile.write_text("synthetic")
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "synthetic-key", "PGPASSFILE": str(passfile)}, clear=True):
+            with patch("automation.runner.run_module", side_effect=self.fake_module):
+                with patch("automation.runner.shutil.which", return_value="psql"):
+                    with patch("sys.stdout", new=io.StringIO()):
+                        self.assertEqual(runner.main(self.args + ["--database", "exampledb", "--non-interactive"]), 0)
+        self.assertNotIn("--non-interactive", self.calls[0][1])
+        self.assertNotIn("--non-interactive", self.calls[1][1])
+        self.assertIn("--non-interactive", self.calls[2][1])
+
     def test_no_import_mode(self):
         self.assertEqual(self.run_main(["--no-import"]), 0)
         self.assertEqual([c[0] for c in self.calls], ["discovery.engine", "verification.engine"])
