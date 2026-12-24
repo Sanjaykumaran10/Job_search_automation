@@ -142,6 +142,76 @@
       "career_url": "https://job-boards.greenhouse.io/machinify-india"
     },
     {
+      "company": "Meesho",
+      "status": "configured",
+      "provider": "lever",
+      "board": "meesho",
+      "career_url": "https://jobs.lever.co/meesho"
+    },
+    {
+      "company": "CRED",
+      "status": "configured",
+      "provider": "lever",
+      "board": "cred",
+      "career_url": "https://jobs.lever.co/cred"
+    },
+    {
+      "company": "Zeta",
+      "status": "configured",
+      "provider": "lever",
+      "board": "zeta",
+      "career_url": "https://jobs.lever.co/zeta"
+    },
+    {
+      "company": "InMobi",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "inmobi",
+      "career_url": "https://job-boards.greenhouse.io/inmobi"
+    },
+    {
+      "company": "Glean",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "gleanwork",
+      "career_url": "https://job-boards.greenhouse.io/gleanwork"
+    },
+    {
+      "company": "Twilio",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "twilio",
+      "career_url": "https://job-boards.greenhouse.io/twilio"
+    },
+    {
+      "company": "Cloudflare",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "cloudflare",
+      "career_url": "https://job-boards.greenhouse.io/cloudflare"
+    },
+    {
+      "company": "Hevo Data",
+      "status": "configured",
+      "provider": "lever",
+      "board": "hevodata",
+      "career_url": "https://jobs.lever.co/hevodata"
+    },
+    {
+      "company": "SuperApp",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "superapp",
+      "career_url": "https://job-boards.greenhouse.io/superapp"
+    },
+    {
+      "company": "Appian",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "appian",
+      "career_url": "https://job-boards.greenhouse.io/appian"
+    },
+    {
       "company": "Google",
       "status": "connector_pending",
       "career_url": "https://www.google.com/about/careers/applications/",
