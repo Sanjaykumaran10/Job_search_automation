@@ -15,7 +15,7 @@ import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
 from discovery.company_monitor import DEFAULT_REGISTRY, choose_boards, load_registry
-from discovery.providers import PROVIDERS
+from discovery.providers import PROVIDERS, TAVILY_COUNTRIES
 from persistence.importer import read_report, database_options, database_args, validate_database
 from verification.matching import MatchProfile
 from notifications import telegram
@@ -47,6 +47,22 @@ def read_json(path: Path) -> dict:
 
 def fingerprint(profile: Profile) -> str:
     return hashlib.sha256(json.dumps(asdict(profile), sort_keys=True).encode()).hexdigest()
+
+
+def include_remote(profile: Profile, match_profile: MatchProfile) -> Profile:
+    """Add an explicit remote query location without replacing local locations."""
+    if profile.country != match_profile.country or not match_profile.allow_remote_in_country:
+        raise ValueError("Remote discovery requires matching search/verification countries and remote-enabled verification")
+    country = TAVILY_COUNTRIES[profile.country].title() if profile.country in TAVILY_COUNTRIES else profile.country
+    label = f"Remote {country} or worldwide"
+    if any(location.casefold() == label.casefold() for location in profile.locations):
+        return profile
+    if len(profile.locations) >= 20:
+        raise ValueError("Remote discovery needs room for one additional search location")
+    # Opting in deliberately expands the configured cap; --max-queries still
+    # bounds the actual run. The effective profile has its own rotation hash.
+    return replace(profile, locations=(*profile.locations, label),
+                   max_queries=min(100, 2 * profile.max_queries))
 
 
 def offset_for(root: Path, profile: Profile) -> int:
@@ -365,6 +381,8 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--verification-profile", type=Path, default=Path("verification/profile.local.json"))
     parser.add_argument("--reports-dir", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--max-queries", type=int, help="reduce configured discovery budget")
+    parser.add_argument("--include-remote", action="store_true",
+                        help="add remote-in-country or worldwide discovery and allow up to twice the configured query cap")
     parser.add_argument("--max-requests", type=int, default=25)
     parser.add_argument("--company-monitor", action="store_true", help="also scan all configured company boards before web search")
     parser.add_argument("--company-registry", type=Path, default=DEFAULT_REGISTRY)
@@ -383,6 +401,8 @@ def main(args: list[str] | None = None) -> int:
         remote = False if opts.no_import else validate_database(opts)
         profile = Profile.load(opts.discovery_profile)
         match_profile = MatchProfile.load(opts.verification_profile)
+        if opts.include_remote:
+            profile = include_remote(profile, match_profile)
         root = opts.reports_dir.resolve()
         offset = offset_for(root, profile)
         registry = load_registry(opts.company_registry) if opts.company_monitor else None
