@@ -120,6 +120,51 @@ class PersistenceTests(unittest.TestCase):
                     with patch("sys.stdout", new=io.StringIO()):
                         self.assertEqual(main([str(p), "--database", "localdb", "--non-interactive"]), 0)
 
+    def test_neon_requires_verified_tls_and_ignores_alternative_destination(self):
+        host = "ep-example.ab.aws.neon.tech"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "report.json"
+            p.write_text(json.dumps(self.report))
+            with patch.dict(os.environ, {"PGSSLMODE": "disable", "PGHOSTADDR": "192.0.2.1",
+                                         "PGSERVICE": "wrong", "PGOPTIONS": "-c role=wrong"}, clear=True):
+                with patch("persistence.importer.shutil.which", return_value="psql"):
+                    with patch("persistence.importer.subprocess.run") as run, patch("sys.stdout", new=io.StringIO()):
+                        run.return_value.returncode = 0
+                        self.assertEqual(main([str(p), "--host", host, "--database", "exampledb", "--user", "runner"]), 0)
+            args, env = run.call_args.args[0], run.call_args.kwargs["env"]
+            self.assertIn(host, args)
+            self.assertEqual(env["PGSSLMODE"], "verify-full")
+            self.assertEqual(env["PGSSLROOTCERT"], "system")
+            self.assertEqual(env["PGCHANNELBINDING"], "require")
+            self.assertNotIn("PGHOSTADDR", env)
+            self.assertNotIn("PGSERVICE", env)
+            self.assertNotIn("PGOPTIONS", env)
+
+    def test_reject_untrusted_or_pooled_host_and_bad_ca(self):
+        with patch("persistence.importer.subprocess.run") as run, patch("sys.stderr", new=io.StringIO()):
+            for args in (["--host", "example.org"],
+                         ["--host", "ep-example-pooler.aws.neon.tech"],
+                         ["--host", "ep-example.aws.neon.tech", "--port", "1234"],
+                         ["--host", "ep-example.aws.neon.tech", "--ssl-root-cert", "/no-such-ca-test"]):
+                self.assertEqual(main(["--check-connection", "--database", "db"] + args), 1)
+            run.assert_not_called()
+
+    def test_neon_check_connection_uses_custom_ca_and_no_import(self):
+        with tempfile.TemporaryDirectory() as d:
+            ca = Path(d) / "ca.pem"
+            ca.write_text("synthetic test fixture")
+            with patch("persistence.importer.shutil.which", return_value="psql"):
+                with patch("persistence.importer.subprocess.run") as run:
+                    run.return_value.returncode = 0
+                    self.assertEqual(main(["--check-connection", "--database", "db", "--user", "runner",
+                                           "--host", "ep-example.aws.neon.tech", "--ssl-root-cert", str(ca)]), 0)
+            args, env = run.call_args.args[0], run.call_args.kwargs["env"]
+            self.assertEqual(env["PGSSLROOTCERT"], str(ca))
+            self.assertIn("-c", args)
+            self.assertNotIn("-f", args)
+            self.assertIn("has_table_privilege", args[-1])
+            self.assertNotIn("INSERT INTO", args[-1])
+
     def test_null_bytes_rejected_before_database(self):
         with self.assertRaises(ValueError):
             canonical({"x": "\x00"})
