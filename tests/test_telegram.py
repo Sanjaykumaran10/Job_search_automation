@@ -1,0 +1,101 @@
+"""Offline tests: no bot credentials or live requests."""
+import io
+import json
+import os
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+
+from notifications import telegram
+from automation import runner
+
+TOKEN = "123:" + "x" * 35
+CODE = "0123456789ab"
+
+
+def update(chat_id, kind="private", sender_id=None, text="/start " + CODE):
+    return {"message": {"text": text, "chat": {"id": chat_id, "type": kind},
+                        "from": {"id": chat_id if sender_id is None else sender_id, "is_bot": False}}}
+
+
+class TelegramTests(unittest.TestCase):
+    def client(self, response):
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(response).encode())
+        return telegram.TelegramClient(TOKEN, opener=opener), opener
+
+    def test_pair_only_exact_private_sender(self):
+        client, opener = self.client({"ok": True, "result": [
+            update(-100, "group"), update(55, sender_id=56),
+            update(77, text="/start wrong"), update(123)]})
+        self.assertEqual(client.pair(CODE), 123)
+        req = opener.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/getUpdates"))
+
+    def test_pair_ambiguous_rejected(self):
+        client, _ = self.client({"ok": True, "result": [update(123), update(456)]})
+        with self.assertRaises(telegram.TelegramError):
+            client.pair(CODE)
+
+    def test_send_is_free_and_bound_to_chat(self):
+        client, opener = self.client({"ok": True, "result": {"message_id": 9, "chat": {"id": 123}}})
+        self.assertEqual(client.send(123, "test"), 9)
+        req = opener.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/sendMessage"))
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(json.loads(req.data), {"chat_id": 123, "text": "test",
+                                      "allow_paid_broadcast": False, "link_preview_options": {"is_disabled": True}})
+
+    def test_rejection_and_ambiguous_response_never_leak_secret(self):
+        for error, outcome in [(HTTPError("https://api.telegram.org/bot"+TOKEN, 429, TOKEN, {}, None), "failed"),
+                               (URLError(TOKEN), "delivery_unknown")]:
+            client, opener = self.client({})
+            opener.open.side_effect = error
+            with self.assertRaises(telegram.TelegramError) as exc:
+                client.send(123, "test")
+            self.assertEqual(exc.exception.outcome, outcome)
+            self.assertNotIn(TOKEN, str(exc.exception))
+            self.assertEqual(opener.open.call_count, 1)
+
+    def test_wrong_chat_acknowledgement_unknown(self):
+        client, _ = self.client({"ok": True, "result": {"message_id": 9, "chat": {"id": 456}}})
+        with self.assertRaises(telegram.TelegramError) as exc:
+            client.send(123, "test")
+        self.assertEqual(exc.exception.outcome, "delivery_unknown")
+
+    def test_bad_chat_or_token_preflight(self):
+        for value in ("-100", "abc", "0", True, 2**63):
+            with self.assertRaises(telegram.TelegramError):
+                telegram.private_chat_id(value)
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(telegram.TelegramError):
+                telegram.credentials()
+
+    def test_empty_and_failure_digests(self):
+        report = {"status": "success", "verification": {"verification_counts": {"published": 19},
+                  "decision_counts": {"review": 0}}, "stages": {"import": "completed"}}
+        text = telegram.format_digest(report)
+        self.assertIn("Published postings: 19", text)
+        self.assertIn("No shortlisted jobs in this run", text)
+        self.assertIn("Run needs attention", telegram.format_digest({"status": "failed"}))
+
+    def test_shortlist_sort_bounds_and_trusted_links(self):
+        entries = [{"title": "Stretch " + "😀"*200, "board": "company", "decision": "review",
+                    "review_category": "stretch_only", "locations": ["Bengaluru"], 
+                    "source_url": "https://jobs.lever.co/company/example", "reasons": ["2 years"]}]*10
+        entries.append({"title": "Verified", "decision": "recommended", "source_url": "https://evil.example/job"})
+        digest = telegram.format_digest({"status": "success", "shortlist": entries, "stages": {"import": "completed"}})
+        self.assertIn("not necessarily new", digest)
+        self.assertLess(digest.index("Recommended — Verified"), digest.index("Stretch review"))
+        self.assertIn("https://jobs.lever.co/company/example", digest)
+        self.assertNotIn("evil.example", digest)
+        self.assertLessEqual(telegram.units(digest), telegram.MAX_TEXT_UNITS)
+        self.assertIn("more in your local run report", digest)
+
+    def test_child_environment_excludes_telegram_credentials(self):
+        with patch.dict(os.environ, {telegram.TOKEN_ENV: TOKEN, telegram.CHAT_ENV: "123"}, clear=True):
+            with patch("automation.runner.subprocess.run") as run:
+                runner.run_module("discovery.engine", [])
+        env = run.call_args.kwargs["env"]
+        self.assertNotIn(telegram.TOKEN_ENV, env)
+        self.assertNotIn(telegram.CHAT_ENV, env)
