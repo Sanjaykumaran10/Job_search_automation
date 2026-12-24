@@ -50,9 +50,9 @@ py -m automation.runner --company-monitor --max-queries 3 --max-requests 90 --no
 
 Remove `--dry-run` for a real, read-only pilot (no database import or Telegram).
 The runner scans every configured, non-excluded official ATS board first
-(up to 30; larger registries require a separate rotation design). The default
-registry currently has 30 configured boards and 5 pending connectors.
-The company scanner uses up to 40 public board requests and retains up to
+(up to 50; larger registries require a separate rotation design). The default
+registry currently has 50 configured boards and 5 pending connectors.
+The company scanner uses up to 80 public board requests and retains up to
 60 candidates, adjustable with `--company-max-requests` and
 `--company-max-candidates`. It consumes no Tavily credits. The separate web
 search still follows the configured provider, profile and query offset.
@@ -95,8 +95,9 @@ rotation fingerprint. Search hints do not establish remote eligibility:
 official posting locations and explicit residence requirements decide it.
 
 Daily remote-enabled cloud runs can use six basic Tavily queries and up to
-100 verification requests. The existing 40 board-list request and 60 company
-candidate caps remain unchanged. A very large combined candidate batch can
+100 verification requests. The expanded 80 board-list request budget
+accommodates the 50 boards and bounded Lever pagination; the 60 company
+candidate cap remains unchanged. A very large combined candidate batch can
 exhaust the verification budget; the unverified entries are reported as
 not-checked and the run is partial, not silently treated as successful.
 
