@@ -72,7 +72,9 @@ even if the later workflow fails.
 ```
 
 After the preview and successful manual test, remove -WhatIf to register.
-The task is named JobSearchAutomation-Daily. It runs under the current
+The task is named JobSearchAutomation-Daily. Its initial start boundary is the
+next future occurrence of the specified local time, so registration after
+that day's time does not target an already missed occurrence. It runs under the current
 interactive standard user, only while signed in; locking the workstation
 is fine but being signed out, powered off or asleep can prevent a run.
 StartWhenAvailable allows missed-run catch-up when permitted. No wake timer,
@@ -96,9 +98,10 @@ this does not delete the database, files or credentials.
 ## Validation and references
 
 The Python noninteractive flags and credential isolation have offline tests.
-The Windows PowerShell scripts, restricted-role grants and actual task
-registration need validation on Windows with PostgreSQL. No schedule is
-installed by installing or pulling this repository. The new importer uses
+The user validated the restricted database login and successful no-prompt
+wrapper execution on Windows, after a DACL-only permission fix. Task registration
+and the first automatic scheduled execution still need validation. No schedule
+is installed by installing or pulling this repository. The new importer uses
 a transaction-scoped advisory lock, so the role does not need update/delete
 rights on history tables; do not concurrently run an older importer version.
 
