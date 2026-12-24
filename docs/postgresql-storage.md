@@ -72,8 +72,10 @@ All writes execute in a single database transaction. Unexpected conflicting
 observations/assessments for the same timestamps abort the entire import.
 This schema is intended for one local matching profile. A later multi-user
 version must add profile identity/version isolation to the assessment key.
-Do not run automated imports as a PostgreSQL superuser in production; provision
-a role with only the needed permissions before scheduling.
+Do not run automated imports as a PostgreSQL superuser; provision the
+[restricted scheduled-run role](windows-scheduler.md) before scheduling.
+The current importer uses a transaction-scoped advisory lock; avoid concurrent
+imports from older importer versions that used a table lock.
 
 ## Query the data
 
@@ -94,8 +96,6 @@ ORDER BY decision, review_category, company_name;
 ## Validation status
 
 Offline Python tests cover report validation, content identity, mode/timestamp
-preservation, SQL literal isolation and local psql invocation. The user also
-validated the migration on PostgreSQL 17, a successful import, exact repeat
-import idempotency, and importing an older matching assessment without adding
-new live checks or changing the latest-jobs decision counts. Scheduling and
-new live observation refreshes remain separate future work.
+preservation, SQL literal isolation and local psql invocation. They do not
+execute PostgreSQL SQL. The migration and transactional idempotency must be
+validated in a local PostgreSQL instance before scheduling imports.
