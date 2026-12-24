@@ -79,6 +79,16 @@ class CompanyTests(unittest.TestCase):
         self.assertEqual(report["boards"][0]["unlisted_entries"],1)
         self.assertEqual(report["eligible_candidates"],3)
 
+    def test_specializations_and_explicit_foreign_remote_screened(self):
+        entries = [gh(123), gh(124, title="Software Development Engineer in Test II"),
+                   gh(125, title="Device Software Engineer (Firmware)"),
+                   gh(126, title="Software Engineer (Remote Eligible in Bulgaria)", location="Remote"),
+                   gh(127, title="Software Engineer - Full Stack")]
+        report = monitor([GH], PROFILE, ATSClient(opener=FakeOpener([{"jobs": entries}])))
+        self.assertEqual(report["boards"][0]["screened_role"], 2)
+        self.assertEqual(report["boards"][0]["screened_location"], 1)
+        self.assertEqual(report["eligible_candidates"], 2)
+
     def test_foreign_ashby_identity_and_unlisted_rejected(self):
         foreign = ashby_payload(job=ID2,jobUrl=f"https://jobs.ashbyhq.com/other-board/{ID2}")
         report = monitor([ASHBY], PROFILE, ATSClient(opener=FakeOpener([
