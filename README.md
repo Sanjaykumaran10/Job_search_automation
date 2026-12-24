@@ -59,6 +59,12 @@ The additive `job_intel` schema supports text posting IDs across ATS providers, 
 
 ---
 
+## Manual automation runner (Phase 4)
+
+`python -m automation.runner` connects discovery, ATS verification and optional local PostgreSQL import in one bounded execution. Each run saves private reports and profile snapshots, rotates the query offset after successful discovery, and keeps failed downstream reports available for recovery. Run `--dry-run` before spending search credits; see [manual runner setup](docs/automation-runner.md). The interactive password prompt remains, so unattended scheduling is not enabled yet.
+
+---
+
 ## Current Features
 
 ### Data Collection
@@ -190,6 +196,7 @@ Stores workflow and API failures for troubleshooting.
 * Dynamic search candidate discovery and public ATS verification implemented and live-tested locally
 * Conservative title, location, experience and skill filtering
 * Additive multi-ATS PostgreSQL schema and importer implemented and validated locally
+* Manual end-to-end runner implemented; live pipeline test and unattended scheduling pending
 
 ### Planned
 
@@ -252,15 +259,19 @@ verification/
 persistence/
     importer.py
     import.sql
+automation/
+    runner.py
 tests/
     test_discovery.py
     test_providers.py
     test_verification.py
     test_persistence.py
+    test_automation.py
 docs/
     dynamic-discovery.md
     job-verification.md
     postgresql-storage.md
+    automation-runner.md
 
 README.md
 ```
