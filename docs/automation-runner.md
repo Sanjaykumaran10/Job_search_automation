@@ -51,7 +51,7 @@ py -m automation.runner --company-monitor --max-queries 3 --max-requests 90 --no
 Remove `--dry-run` for a real, read-only pilot (no database import or Telegram).
 The runner scans every configured, non-excluded official ATS board first
 (up to 30; larger registries require a separate rotation design). The default
-registry currently has 20 configured boards and 5 pending connectors.
+registry currently has 30 configured boards and 5 pending connectors.
 The company scanner uses up to 40 public board requests and retains up to
 60 candidates, adjustable with `--company-max-requests` and
 `--company-max-candidates`. It consumes no Tavily credits. The separate web
