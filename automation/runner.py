@@ -18,6 +18,7 @@ from discovery.engine import Profile, generate_queries, select_queries
 from discovery.providers import PROVIDERS
 from persistence.importer import read_report
 from verification.matching import MatchProfile
+from notifications import telegram
 
 SECRET_NAMES = {adapter.KEY_ENV for adapter in PROVIDERS.values()}
 DEFAULT_ROOT = Path("reports/automation")
@@ -77,7 +78,8 @@ def run_module(module: str, args: list[str], *, search_key: str | None = None) -
     # and import never receive a search-provider key. Only import needs local
     # PostgreSQL authentication context.
     env = {k: v for k, v in os.environ.items()
-           if k.upper() not in SECRET_NAMES or k.upper() == search_key}
+           if (k.upper() not in SECRET_NAMES or k.upper() == search_key)
+           and k.upper() not in {telegram.TOKEN_ENV, telegram.CHAT_ENV}}
     if module != "persistence.importer":
         env = {k: v for k, v in env.items() if k.upper() not in {"PGPASSWORD", "PGPASSFILE"}}
     # Use the current interpreter, no shell, and the original console streams;
@@ -119,6 +121,7 @@ def plan(opts, profile: Profile, root: Path, offset: int) -> dict:
         "max_ats_requests": opts.max_requests,
         "database_import": not opts.no_import,
         "non_interactive": opts.non_interactive,
+        "telegram_notification": opts.telegram,
         "database": opts.database if not opts.no_import else None,
         "reports_directory": str(root),
     }
@@ -238,7 +241,26 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                         result["stages"][stage] = "not_run"
                 result["finished_at"] = now()
                 result["summary_file"] = str(run_dir / "run-summary.json")
+                # Persist the pipeline outcome before a side-effecting send.
+                # No automatic resend on timeout or uncertain acknowledgement.
+                result["pipeline_status"] = result["status"]
+                result["notification"] = {"channel": "telegram", "status": "sending"} if opts.telegram else {"status": "disabled"}
                 write_json(run_dir / "run-summary.json", result)
+                if opts.telegram:
+                    try:
+                        message_id = telegram.send_digest(result)
+                        result["notification"] = {"channel": "telegram", "status": "accepted", "message_id": message_id}
+                    except telegram.TelegramError as exc:
+                        result["notification"] = {"channel": "telegram", "status": exc.outcome, "error": str(exc)}
+                        if code == 0:
+                            code = 2
+                            result["status"] = "partial"
+                    except (ValueError, OSError):
+                        result["notification"] = {"channel": "telegram", "status": "delivery_unknown", "error": "Notification did not complete"}
+                        if code == 0:
+                            code = 2
+                            result["status"] = "partial"
+                    write_json(run_dir / "run-summary.json", result)
                 print(json.dumps(result, ensure_ascii=True, indent=2), flush=True)
         finally:
             lock.unlink(missing_ok=True)
@@ -257,6 +279,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--user", default="postgres")
     parser.add_argument("--port", type=int, default=5432)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
+    parser.add_argument("--telegram", action="store_true", help="send one digest to the paired private Telegram chat")
     parser.add_argument("--non-interactive", action="store_true", help="import using existing PGPASSFILE without a password prompt")
     parser.add_argument("--dry-run", action="store_true", help="preview chosen queries and stages, no network or state writes")
     opts = parser.parse_args(args)
@@ -274,6 +297,8 @@ def main(args: list[str] | None = None) -> int:
         if opts.dry_run:
             print(json.dumps({"status": "dry_run", **planned}, ensure_ascii=True, indent=2))
             return 0
+        if opts.telegram:
+            telegram.credentials()
         if not opts.no_import and shutil.which(opts.psql) is None:
             raise ValueError("psql not found; pass --psql with its full executable path")
         if not opts.no_import and opts.non_interactive:
@@ -284,7 +309,7 @@ def main(args: list[str] | None = None) -> int:
         if not os.environ.get(key, "").strip():
             raise ValueError(f"{key} is not set in this terminal; no search was run")
         return execute(opts, profile, match_profile, root, offset, planned)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, telegram.TelegramError) as exc:
         print(f"Automation error: {exc}", file=sys.stderr)
         return 1
 
