@@ -15,6 +15,8 @@ from verification.ats import ATSClient, FetchError, Posting, obj, strings
 from verification.matching import MatchProfile, role_fit, location_fit
 
 DEFAULT_REGISTRY = Path(__file__).with_name("company_registry.json")
+MAX_DAILY_BOARDS = 50
+DEFAULT_DAILY_BOARD_REQUESTS = 80
 BOARD_HOSTS = {"greenhouse": "job-boards.greenhouse.io", "lever": "jobs.lever.co",
                "lever_eu": "jobs.eu.lever.co", "ashby": "jobs.ashbyhq.com"}
 SOFTWARE_TITLE = re.compile(r"\b(?:software|back[ -]?end|full[ -]?stack|java|sde[12]?|application\s+(?:developer|engineer)|product\s+engineer|programmer|developer)\b", re.I)
@@ -221,7 +223,7 @@ def main(args=None):
     parser.add_argument("--output", type=Path)
     opts = parser.parse_args(args)
     try:
-        if not (1 <= opts.max_boards <= 30 and 0 <= opts.offset and 1 <= opts.max_pages <= 5
+        if not (1 <= opts.max_boards <= MAX_DAILY_BOARDS and 0 <= opts.offset and 1 <= opts.max_pages <= 5
                 and 1 <= opts.max_requests <= 100 and 1 <= opts.max_candidates <= 100):
             raise ValueError("Invalid board, page, request or candidate budget")
         registry, profile = load_registry(opts.registry), MatchProfile.load(opts.profile)
