@@ -61,7 +61,7 @@ The additive `job_intel` schema supports text posting IDs across ATS providers, 
 
 ## Manual automation runner (Phase 4)
 
-`python -m automation.runner` connects discovery, ATS verification and optional local PostgreSQL import in one bounded execution. Each run saves private reports and profile snapshots, rotates the query offset after successful discovery, and keeps failed downstream reports available for recovery. Run `--dry-run` before spending search credits; see [manual runner setup](docs/automation-runner.md). The interactive password prompt remains, so unattended scheduling is not enabled yet.
+`python -m automation.runner` connects discovery, ATS verification and optional local PostgreSQL import in one bounded execution. Each run saves private reports and profile snapshots, rotates the query offset after successful discovery, and keeps failed downstream reports available for recovery. Run `--dry-run` before spending search credits; see [manual runner setup](docs/automation-runner.md). Manual mode prompts for the database password. Windows Task Scheduler setup includes a restricted database role, DPAPI-protected credentials, a noninteractive wrapper and task registration script. See [Windows scheduling setup](docs/windows-scheduler.md). Test locally before registering; the repository does not install a schedule automatically.
 
 ---
 
@@ -196,7 +196,7 @@ Stores workflow and API failures for troubleshooting.
 * Dynamic search candidate discovery and public ATS verification implemented and live-tested locally
 * Conservative title, location, experience and skill filtering
 * Additive multi-ATS PostgreSQL schema and importer implemented and validated locally
-* Manual end-to-end runner implemented; live pipeline test and unattended scheduling pending
+* End-to-end runner and Windows Task Scheduler scripts implemented; live wrapper and task validation pending
 
 ### Planned
 
@@ -242,6 +242,7 @@ database/
     execution_history.sql
     error_logs.sql
     job_intel_v1.sql
+    job_intel_runner_role.sql
 
 workflows/
     Job V1.2.json
@@ -261,6 +262,10 @@ persistence/
     import.sql
 automation/
     runner.py
+scripts/windows/
+    initialize-credentials.ps1
+    run-job-search.ps1
+    register-task.ps1
 tests/
     test_discovery.py
     test_providers.py
@@ -272,6 +277,7 @@ docs/
     job-verification.md
     postgresql-storage.md
     automation-runner.md
+    windows-scheduler.md
 
 README.md
 ```
