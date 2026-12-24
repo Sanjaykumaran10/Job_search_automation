@@ -103,6 +103,15 @@ class CompanyTests(unittest.TestCase):
         self.assertEqual(report["boards"][0]["screened_location"], 1)
         self.assertEqual(report["eligible_candidates"], 2)
 
+    def test_remote_india_and_worldwide_retained_foreign_restrictions_screened(self):
+        entries = [gh(123, location="Remote - India"), gh(124, location="Remote - Worldwide"),
+                   gh(125, location="Remote - Ireland"), gh(126, location="Remote - Estonia"),
+                   gh(127, location="Remote"), gh(128, location="Bengaluru")]
+        report = monitor([GH], PROFILE, ATSClient(opener=FakeOpener([{"jobs": entries}])))
+        self.assertEqual(report["boards"][0]["screened_location"], 2)
+        self.assertEqual(report["candidate_count"], 4)
+        self.assertEqual({c["external_job_id"] for c in report["candidates"]}, {"123", "124", "127", "128"})
+
     def test_foreign_ashby_identity_and_unlisted_rejected(self):
         foreign = ashby_payload(job=ID2,jobUrl=f"https://jobs.ashbyhq.com/other-board/{ID2}")
         report = monitor([ASHBY], PROFILE, ATSClient(opener=FakeOpener([
