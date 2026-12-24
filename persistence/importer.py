@@ -1,4 +1,4 @@
-"""Import a full saved verification report into local PostgreSQL using psql."""
+"""Import a full saved verification report into local or direct Neon PostgreSQL using psql."""
 from __future__ import annotations
 
 import argparse
@@ -149,42 +149,124 @@ def render_script(payload: dict) -> str:
     return template.replace("@@PAYLOAD@@", delimiter + data + delimiter)
 
 
-def main(args: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
-    parser.add_argument("--dry-run", action="store_true", help="validate and count records without psql")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+NEON_HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+neon\.tech")
+
+
+def database_options(parser):
     parser.add_argument("--psql", default="psql", help="path to the existing psql executable")
-    parser.add_argument("--non-interactive", action="store_true", help="use an explicit local PGPASSFILE; never prompt")
-    parser.add_argument("--database", help="target local PostgreSQL database")
+    parser.add_argument("--non-interactive", action="store_true", help="use an explicit PGPASSFILE; never prompt")
+    parser.add_argument("--database", help="target PostgreSQL database")
     parser.add_argument("--user", default="postgres")
     parser.add_argument("--port", type=int, default=5432)
-    parser.add_argument("--host", choices=("localhost", "127.0.0.1", "::1"), default="localhost")
+    parser.add_argument("--host", default="localhost", help="loopback or direct Neon database hostname")
+    parser.add_argument("--ssl-root-cert", help="Neon CA bundle path; default: system (libpq 16+ on Linux)")
+
+
+def validate_database(opts, *, live=False):
+    if (not opts.database or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.database)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.user) or not 1 <= opts.port <= 65535):
+        raise ValueError("specify a simple database/user name and a valid port")
+    if opts.host in LOCAL_HOSTS:
+        if opts.ssl_root_cert is not None:
+            raise ValueError("--ssl-root-cert is for direct Neon connections")
+        return False
+    if not NEON_HOST.fullmatch(opts.host) or "-pooler" in opts.host.split(".")[0]:
+        raise ValueError("host must be loopback or a direct (non-pooled) Neon hostname")
+    if opts.port != 5432:
+        raise ValueError("Neon requires port 5432")
+    if live and opts.ssl_root_cert not in (None, "system") and not Path(opts.ssl_root_cert).is_file():
+        raise ValueError("Neon CA bundle does not exist")
+    return True
+
+
+def database_args(opts):
+    args = ["--database", opts.database, "--user", opts.user, "--port", str(opts.port),
+            "--psql", opts.psql, "--host", opts.host]
+    if opts.ssl_root_cert is not None:
+        args += ["--ssl-root-cert", opts.ssl_root_cert]
+    if opts.non_interactive:
+        args.append("--non-interactive")
+    return args
+
+
+def connection(opts):
+    remote = validate_database(opts, live=True)
+    psql = shutil.which(opts.psql)
+    if psql is None:
+        raise ValueError("psql not found; pass --psql with the full executable path")
+    env = dict(os.environ)
+    # Do not allow inherited alternative destinations or connection services.
+    for key in list(env):
+        if key.upper() in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS"):
+            env.pop(key)
+    if opts.non_interactive:
+        if not env.get("PGPASSFILE") or not Path(env["PGPASSFILE"]).is_file():
+            raise ValueError("--non-interactive requires an explicit existing PGPASSFILE")
+        env.pop("PGPASSWORD", None)
+    if remote:
+        # These are forced for cloud imports: encryption, CA AND hostname
+        # verification, and SCRAM channel binding. Never accept a URL/password
+        # on argv and never silently fall back to weaker TLS.
+        env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=opts.ssl_root_cert or "system",
+                   PGCHANNELBINDING="require", PGSSLSNI="1", PGCONNECT_TIMEOUT="20")
+    args = [psql, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", opts.host, "-p", str(opts.port),
+            "-U", opts.user, "-d", opts.database, "-w" if opts.non_interactive else "-W"]
+    return args, env
+
+
+# Check effective grants before the orchestrator uses any search credits.
+# No application records are changed; all required relation privileges are
+# checked individually (a comma-separated privilege list tests ANY, not ALL).
+CHECK_SQL = """
+DO $check$
+BEGIN
+    IF NOT has_database_privilege(current_database(), 'TEMPORARY')
+        OR NOT has_schema_privilege('job_intel', 'USAGE')
+        OR NOT has_column_privilege('job_intel.ats_jobs', 'first_seen_at', 'UPDATE')
+        OR NOT has_table_privilege('job_intel.latest_jobs', 'SELECT')
+        OR EXISTS (
+            SELECT 1 FROM unnest(ARRAY['ats_jobs','posting_checks','job_assessments','import_batches']) AS t(name)
+            WHERE NOT has_table_privilege('job_intel.' || name, 'SELECT')
+               OR NOT has_table_privilege('job_intel.' || name, 'INSERT')
+        )
+    THEN
+        RAISE EXCEPTION 'Missing required job_intel grants';
+    END IF;
+END;
+$check$;
+SELECT 'connected' AS connection_status, current_database(), current_user;
+"""
+
+
+def main(args: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path, nargs="?")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="validate and count records without psql")
+    modes.add_argument("--check-connection", action="store_true", help="verify access and grants without importing records")
+    database_options(parser)
     opts = parser.parse_args(args)
     try:
+        if opts.check_connection:
+            if opts.report is not None:
+                raise ValueError("--check-connection does not accept a report")
+            args, env = connection(opts)
+            result = subprocess.run(args + ["-c", CHECK_SQL], env=env, check=False)
+            return 0 if result.returncode == 0 else 1
+        if opts.report is None:
+            raise ValueError("specify a full saved verification report")
         payload = read_report(opts.report)
         print(json.dumps({k: v for k, v in payload.items() if k != "jobs"}, indent=2), flush=True)
         if opts.dry_run:
             return 0
-        if (not opts.database or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.database)
-                or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.user) or not 1 <= opts.port <= 65535):
-            raise ValueError("specify a simple local database/user name and a valid port")
-        psql = shutil.which(opts.psql)
-        if psql is None:
-            raise ValueError("psql not found; pass --psql with the full executable path")
-        env = dict(os.environ)
-        if opts.non_interactive:
-            if not env.get("PGPASSFILE") or not Path(env["PGPASSFILE"]).is_file():
-                raise ValueError("--non-interactive requires an explicit existing PGPASSFILE")
-            env.pop("PGPASSWORD", None)
+        args, env = connection(opts)
         # File instead of stdin keeps the terminal available for psql's masked
         # manual password prompt. Password is never read or stored by Python.
         with tempfile.TemporaryDirectory(prefix="job-intel-") as directory:
             script = Path(directory) / "import.sql"
             script.write_text(render_script(payload), encoding="ascii")
-            result = subprocess.run([psql, "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                                     "-h", opts.host, "-p", str(opts.port), "-U", opts.user,
-                                     "-d", opts.database, "-w" if opts.non_interactive else "-W",
-                                     "-f", str(script)], env=env, check=False)
+            result = subprocess.run(args + ["-f", str(script)], env=env, check=False)
             return 0 if result.returncode == 0 else 1
     except (ValueError, OSError) as exc:
         print(f"Import error: {exc}", file=sys.stderr)
