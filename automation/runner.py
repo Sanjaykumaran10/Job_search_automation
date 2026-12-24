@@ -118,6 +118,7 @@ def plan(opts, profile: Profile, root: Path, offset: int) -> dict:
                      "provider_parameters": adapter.parameters(effective, q)} for q in queries],
         "max_ats_requests": opts.max_requests,
         "database_import": not opts.no_import,
+        "non_interactive": opts.non_interactive,
         "database": opts.database if not opts.no_import else None,
         "reports_directory": str(root),
     }
@@ -206,8 +207,11 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         else:
             result["stages"]["import"] = "running"
             write_json(summary_path, result)
-            icode = run_module("persistence.importer", [str(vpath), "--database", opts.database,
-                                "--user", opts.user, "--port", str(opts.port), "--psql", opts.psql])
+            import_args = [str(vpath), "--database", opts.database, "--user", opts.user,
+                           "--port", str(opts.port), "--psql", opts.psql]
+            if opts.non_interactive:
+                import_args.append("--non-interactive")
+            icode = run_module("persistence.importer", import_args)
             if icode != 0:
                 raise ValueError("database import failed; saved verification can be imported separately")
             result["stages"]["import"] = "completed"
@@ -253,6 +257,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--user", default="postgres")
     parser.add_argument("--port", type=int, default=5432)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
+    parser.add_argument("--non-interactive", action="store_true", help="import using existing PGPASSFILE without a password prompt")
     parser.add_argument("--dry-run", action="store_true", help="preview chosen queries and stages, no network or state writes")
     opts = parser.parse_args(args)
     try:
@@ -271,6 +276,10 @@ def main(args: list[str] | None = None) -> int:
             return 0
         if not opts.no_import and shutil.which(opts.psql) is None:
             raise ValueError("psql not found; pass --psql with its full executable path")
+        if not opts.no_import and opts.non_interactive:
+            passfile = os.environ.get("PGPASSFILE")
+            if not passfile or not Path(passfile).is_file():
+                raise ValueError("--non-interactive requires an existing PGPASSFILE; no search was run")
         key = PROVIDERS[profile.search_provider].KEY_ENV
         if not os.environ.get(key, "").strip():
             raise ValueError(f"{key} is not set in this terminal; no search was run")
