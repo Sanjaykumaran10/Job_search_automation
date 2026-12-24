@@ -235,6 +235,22 @@ class MatchingTests(unittest.TestCase):
         self.assertIsNone(r["minimum_experience_years"])
         self.assertEqual(r["minimum_role_experience_years"], 3)
 
+    def test_role_heading_resets_company_section(self):
+        for heading in ("Job Description", "About the Role", "Role Overview", "Responsibilities"):
+            description = ("About Us\nOur company has 20 years of industry experience.\n" + heading
+                           + "\n3 years of experience in software development. Java.")
+            evidence = extract_experience(description)
+            self.assertEqual([(e["minimum_years"], e["kind"]) for e in evidence], [(3, "required_or_stated")])
+
+    def test_hiring_intro_resets_company_section_without_heading(self):
+        description = ("About Us\nOur team has 15 years of professional experience.\n"
+                       "We are seeking a software developer with 3 to 5 years of experience in Python development.")
+        evidence = extract_experience(description)
+        self.assertEqual([(e["minimum_years"], e["kind"]) for e in evidence], [(3, "role_specific")])
+        post = Posting("Software Engineer", locations=["Toronto"], description=description)
+        self.assertEqual(assess(post, self.profile)["decision"], "filtered")
+        self.assertFalse(extract_experience("About Us\nWe have 20 years of professional experience."))
+
     def test_alternative_levels_and_paths_stay_review(self):
         for description in [
             "Senior: 6 years of software development experience. Staff: 10 years of software development experience. Java.",
