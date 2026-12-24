@@ -99,8 +99,9 @@ this does not delete the database, files or credentials.
 
 The Python noninteractive flags and credential isolation have offline tests.
 The user validated the restricted database login and successful no-prompt
-wrapper execution on Windows, after a DACL-only permission fix. Task registration
-and the first automatic scheduled execution still need validation. No schedule
+wrapper execution on Windows, after a DACL-only permission fix. The user also
+registered and confirmed the next scheduled run time. The first automatic
+scheduled execution still needs validation. No schedule
 is installed by installing or pulling this repository. The new importer uses
 a transaction-scoped advisory lock, so the role does not need update/delete
 rights on history tables; do not concurrently run an older importer version.
