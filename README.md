@@ -24,7 +24,7 @@ This project aims to automate that process by:
 
 ## Dynamic discovery (Phase 1)
 
-A Python discovery engine now searches for roles and locations before any company list is required. It uses the Brave Search API to find candidate postings, recognizes Greenhouse, Lever and Ashby board URLs, and deduplicates candidates into a JSON report. Results are **unverified**, not confirmed open jobs. The existing n8n/PostgreSQL workflow is unchanged.
+A Python discovery engine now searches for roles and locations before any company list is required. It supports Tavily (default), Exa (Lite) and Brave as selectable search providers to find candidate postings, recognizes Greenhouse, Lever and Ashby board URLs, and deduplicates candidates into a JSON report. Results are **unverified**, not confirmed open jobs. The existing n8n/PostgreSQL workflow is unchanged.
 
 Try it without an API key:
 
@@ -34,7 +34,7 @@ python -m discovery.engine --demo
 python -m unittest discover -s tests -v
 ```
 
-For configuration, live search and limitations, see [Dynamic discovery setup](docs/dynamic-discovery.md).
+The default Tavily adapter uses basic searches only; Exa is optional and capped at 10 results per request. Preview another provider with `python -m discovery.engine --provider exa --dry-run`, or use `--max-queries 1` for a small first live test. The engine never automatically switches providers or enables paid features. For configuration, free-tier precautions, live search and limitations, see [Dynamic discovery setup](docs/dynamic-discovery.md).
 
 ---
 
@@ -219,10 +219,12 @@ workflows/
 
 discovery/
     engine.py
+    providers.py
     demo.py
     profile.example.json
 tests/
     test_discovery.py
+    test_providers.py
 docs/
     dynamic-discovery.md
 
