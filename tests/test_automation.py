@@ -12,7 +12,8 @@ from discovery.engine import DEFAULT_PROFILE as DISCOVERY_PROFILE
 from verification.matching import DEFAULT_PROFILE as MATCH_PROFILE, MatchProfile
 from test_verification import FakeOpener, greenhouse, gh_payload
 from verification.ats import ATSClient
-from verification.engine import verify_candidates
+from verification.engine import read_reports, verify_candidates
+from discovery.company_monitor import load_registry, monitor
 
 
 class AutomationTests(unittest.TestCase):
@@ -24,6 +25,14 @@ class AutomationTests(unittest.TestCase):
                      "--verification-profile", str(MATCH_PROFILE),
                      "--reports-dir", str(self.root), "--max-queries", "1", "--max-requests", "2"]
         self.calls = []
+        self.registry = Path(self.temp.name) / "company-registry.json"
+        self.registry.write_text(json.dumps({"schema_version": 1, "companies": [
+            {"company": "Example", "status": "configured",
+             "career_url": "https://job-boards.greenhouse.io/example-demo",
+             "provider": "greenhouse", "board": "example-demo"},
+            {"company": "Pending Example", "status": "connector_pending",
+             "career_url": "https://example.com/careers", "provider": None, "board": None}]}))
+        self.hybrid = ["--company-monitor", "--company-registry", str(self.registry)]
 
     def fake_module(self, module, args, **kwargs):
         self.calls.append((module, args, kwargs))
@@ -36,9 +45,21 @@ class AutomationTests(unittest.TestCase):
                       "queries_completed": 1, "candidate_count": 1, "candidates": [greenhouse()],
                       "next_query_offset": (offset + 1) % len(runner.generate_queries(profile))}
             out.write_text(json.dumps(report))
+        elif module == "discovery.company_monitor":
+            registry = load_registry(Path(args[args.index("--registry") + 1]))
+            profile = MatchProfile.load(Path(args[args.index("--profile") + 1]))
+            count = int(args[args.index("--max-candidates") + 1])
+            client = ATSClient(int(args[args.index("--max-requests") + 1]), opener=FakeOpener([
+                {"jobs": [{"id": n, "title": "Backend Engineer", "location": {"name": "Toronto"}}
+                          for n in (123, 124)]}]))
+            out.write_text(json.dumps(monitor(registry, profile, client, max_boards=1, max_candidates=count)))
         elif module == "verification.engine":
             profile = MatchProfile.load(Path(args[args.index("--profile") + 1]))
-            verified = verify_candidates([greenhouse()], profile, ATSClient(opener=FakeOpener([gh_payload()])))
+            candidates = read_reports([Path(a) for a in args[:args.index("--profile")]])
+            ids = list(dict.fromkeys(int(c["external_job_id"]) for c in candidates))
+            verified = verify_candidates(candidates, profile, ATSClient(
+                int(args[args.index("--max-requests") + 1]),
+                opener=FakeOpener([gh_payload(id=n) for n in ids])))
             out.write_text(json.dumps(verified))
         return 0
 
@@ -211,6 +232,79 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.run_main(["--no-import"]), 1)
         self.assertFalse(self.calls)
         self.assertTrue((self.root / "run.lock").exists())
+
+    def test_hybrid_dry_run_no_network_or_writes(self):
+        self.assertEqual(self.run_main(["--company-monitor", "--dry-run", "--no-import"], key=False), 0)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.calls)
+
+    def test_hybrid_combines_and_deduplicates_before_single_import(self):
+        self.assertEqual(self.run_main(self.hybrid + ["--database", "exampledb"]), 0)
+        self.assertEqual([c[0] for c in self.calls], ["discovery.company_monitor", "discovery.engine",
+                                                     "verification.engine", "persistence.importer"])
+        args = self.calls[2][1]
+        self.assertEqual([Path(x).name for x in args[:2]], ["company-discovery.json", "discovery.json"])
+        s = self.summaries()[0]
+        self.assertEqual(s["company_discovery"]["candidate_count"], 2)
+        self.assertEqual(s["company_discovery"]["boards_completed"], 1)
+        self.assertEqual(s["company_discovery"]["connector_pending"], 1)
+        self.assertEqual(s["verification"]["input_records"], 2)
+        self.assertEqual(s["verification"]["duplicates_removed"], 1)
+        self.assertEqual(s["verification"]["ats_requests_attempted"], 2)
+        self.assertEqual(s["stages"]["import"], "completed")
+
+    def test_hybrid_web_failure_keeps_company_results_and_offset(self):
+        def fail_web(module, args, **kwargs):
+            if module == "discovery.engine":
+                self.calls.append((module, args, kwargs))
+                return 1
+            return self.fake_module(module, args, **kwargs)
+        self.assertEqual(self.run_main(self.hybrid + ["--no-import"], mock=fail_web, key=False), 2)
+        s = self.summaries()[0]
+        self.assertEqual(s["stages"]["discovery"], "failed")
+        self.assertEqual(s["stages"]["company_discovery"], "success")
+        self.assertEqual(s["verification"]["input_records"], 2)
+        self.assertFalse((self.root / "rotation.json").exists())
+
+    def test_hybrid_company_failure_keeps_web_results(self):
+        def fail_company(module, args, **kwargs):
+            if module == "discovery.company_monitor":
+                self.calls.append((module, args, kwargs))
+                return 1
+            return self.fake_module(module, args, **kwargs)
+        self.assertEqual(self.run_main(self.hybrid + ["--no-import"], mock=fail_company), 2)
+        s = self.summaries()[0]
+        self.assertEqual(s["stages"]["company_discovery"], "failed")
+        self.assertEqual(s["stages"]["discovery"], "success")
+        self.assertEqual(s["verification"]["input_records"], 1)
+        self.assertTrue((self.root / "rotation.json").exists())
+
+    def test_hybrid_both_sources_fail_no_verify_or_import(self):
+        def fail_sources(module, args, **kwargs):
+            self.calls.append((module, args, kwargs))
+            return 1
+        self.assertEqual(self.run_main(self.hybrid + ["--no-import"], mock=fail_sources), 1)
+        self.assertEqual([c[0] for c in self.calls], ["discovery.company_monitor", "discovery.engine"])
+        self.assertEqual(self.summaries()[0]["stages"]["verification"], "not_run")
+
+    def test_hybrid_candidate_cap_is_partial(self):
+        self.assertEqual(self.run_main(self.hybrid + ["--company-max-candidates", "1", "--no-import"]), 2)
+        s = self.summaries()[0]
+        self.assertEqual(s["stages"]["company_discovery"], "partial")
+        self.assertTrue(s["company_discovery"]["candidate_limit_reached"])
+        self.assertEqual(s["company_discovery"]["eligible_candidates"], 2)
+
+    def test_hybrid_inconsistent_company_report_fails_closed(self):
+        def tamper(module, args, **kwargs):
+            code = self.fake_module(module, args, **kwargs)
+            if module == "discovery.company_monitor":
+                path = Path(args[args.index("--output") + 1])
+                report = json.loads(path.read_text())
+                report["boards_completed"] = 99
+                path.write_text(json.dumps(report))
+            return code
+        self.assertEqual(self.run_main(self.hybrid + ["--no-import"], mock=tamper), 1)
+        self.assertEqual([c[0] for c in self.calls], ["discovery.company_monitor"])
 
     def test_child_env_contains_only_selected_credentials(self):
         with patch.dict(os.environ, {"TAVILY_API_KEY":"fake", "EXA_API_KEY":"fake", "PGPASSWORD":"fake", "PATH":"x"}, clear=True):
