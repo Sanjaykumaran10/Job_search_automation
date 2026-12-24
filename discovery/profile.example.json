@@ -1,0 +1,10 @@
+{
+  "roles": ["Software Engineer", "Backend Engineer", "Java Developer", "SDE"],
+  "locations": ["Bengaluru", "Bangalore", "Chennai", "Coimbatore", "Remote India"],
+  "scopes": ["greenhouse", "lever", "ashby", "web"],
+  "country": "IN",
+  "search_lang": "en",
+  "result_count": 10,
+  "max_queries": 12,
+  "freshness": "pw"
+}
