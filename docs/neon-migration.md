@@ -27,10 +27,16 @@ coordinate cutover before enabling the cloud schedule.
 As the Neon database owner, run database/job_intel_runner_role.sql with
 psql -X -v ON_ERROR_STOP=1 and the target database connection options.
 This role is new in the separate Neon database even if the local role has
-the same name. Use psql's interactive \password job_intel_runner
-to assign a unique generated password, never a plaintext SQL statement or
-a password in command-line arguments. Do not use the owner password for
-automation. This script is a one-time setup: if the role already exists,
+the same name. Neon rejects pre-hashed passwords, including those from psql's `\password`.
+For the first password, disable login and assign a freshly generated,
+throwaway high-entropy password with `ALTER ROLE job_intel_runner NOLOGIN
+PASSWORD '<temporary_password>';` as the owner. The temporary value may
+be recorded by PostgreSQL, so never use it as an actual credential.
+Reset the role password using the Neon Console's branch Roles page to
+generate the final secret (reset preserves grants and NOLOGIN). Wait for
+Neon to apply it, then run `ALTER ROLE job_intel_runner LOGIN;` as the
+owner. Never put the final password in SQL or command arguments, and do
+not use the owner password for automation. See https://neon.com/docs/manage/roles. This script is a one-time setup: if the role already exists,
 inspect its grants before retrying.
 
 ## Test the connection only (no searches or imports)
