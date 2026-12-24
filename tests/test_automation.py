@@ -273,6 +273,9 @@ class AutomationTests(unittest.TestCase):
         plan = json.loads(output.getvalue())
         self.assertEqual(plan["queries_planned"], 6)
         self.assertEqual(plan["max_ats_requests"], 100)
+        self.assertEqual(plan["company_monitor"]["boards_planned"], 50)
+        self.assertEqual(plan["company_monitor"]["board_request_limit"], 80)
+        self.assertEqual(plan["company_monitor"]["tavily_credits_used"], 0)
         self.assertEqual(sum("Remote India or worldwide" == q["location"] for q in plan["queries"]), 3)
         self.assertFalse(self.root.exists())
 
