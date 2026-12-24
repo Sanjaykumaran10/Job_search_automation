@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 
 from verification.ats import ATSClient, Posting, plain
-from verification.engine import identity, main, read_reports, summary, verify_candidates
+from verification.engine import identity, main, read_reports, reassess_report, summary, verify_candidates
 from verification.matching import DEFAULT_PROFILE, MatchProfile, assess, extract_experience, location_fit, role_fit, skill_hits
 
 ID1 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -218,6 +218,49 @@ class MatchingTests(unittest.TestCase):
             r = assess(Posting(**{**base, **update}), self.profile)
             self.assertEqual(r["decision"], expected, r)
 
+    def test_experience_requirement_not_optional_skill(self):
+        evidence = extract_experience("At least 4+ years of experience in software development, ideally using Ruby.")
+        self.assertEqual(evidence[0]["minimum_years"], 4)
+        self.assertEqual(evidence[0]["kind"], "required_or_stated")
+        self.assertEqual(extract_experience("3 years of software development experience preferred")[0]["kind"], "preferred")
+
+    def test_on_job_and_role_specific_experience(self):
+        evidence = extract_experience("4 years of relevant on-the-job experience developing enterprise applications.")
+        self.assertEqual((evidence[0]["minimum_years"], evidence[0]["kind"]), (4, "required_or_stated"))
+        evidence = extract_experience("Seeking an engineer with 3 to 5 years of experience in Python development and Django.")
+        self.assertEqual((evidence[0]["minimum_years"], evidence[0]["maximum_years"], evidence[0]["kind"]), (3, 5, "role_specific"))
+        post = Posting("Software Engineer", locations=["Toronto"], description="3 to 5 years of experience in Python development. Java familiarity.")
+        r = assess(post, self.profile)
+        self.assertEqual(r["decision"], "filtered")
+        self.assertIsNone(r["minimum_experience_years"])
+        self.assertEqual(r["minimum_role_experience_years"], 3)
+
+    def test_alternative_levels_and_paths_stay_review(self):
+        for description in [
+            "Senior: 6 years of software development experience. Staff: 10 years of software development experience. Java.",
+            "4 years of software development experience or 2 years of software development experience with a degree. Java.",
+        ]:
+            r = assess(Posting("Software Engineer", locations=["Toronto"], description=description), self.profile)
+            self.assertTrue(r["experience_ambiguous"])
+            self.assertIsNone(r["minimum_experience_years"])
+            self.assertEqual(r["decision"], "review")
+        self.assertEqual(role_fit("Device Software Engineer (Functional Safety)"), "unknown")
+
+    def test_contextual_backend_titles(self):
+        self.assertEqual(role_fit("Product Engineer, Backend"), "match")
+        self.assertEqual(role_fit("Senior Product Engineer, Backend"), "mismatch")
+        self.assertEqual(role_fit("Application Engineer"), "unknown")
+        self.assertEqual(role_fit("Application Engineer", "Software development on backend services"), "match")
+        self.assertEqual(role_fit("Application Engineer", "Customer support and configuration"), "unknown")
+
+    def test_review_categories(self):
+        r = assess(Posting("Product Engineer, Backend", locations=["Toronto"],
+                           description="2 years of software development experience. Java."), self.profile)
+        self.assertEqual(r["review_category"], "stretch_only")
+        r = assess(Posting("Software Engineer", locations=["Remote"],
+                           description="2 years of software development experience. Java."), self.profile)
+        self.assertEqual(r["review_category"], "stretch_and_uncertain")
+
     def test_skill_boundaries(self):
         self.assertEqual(skill_hits("JavaScript NoSQL RESTful APIs Spring Boot", ("Java", "SQL", "REST API", "Spring Boot")), ["REST API", "Spring Boot"])
 
@@ -270,6 +313,36 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(r["recommended_count"], 0)
         self.assertEqual(r["jobs"][0]["decision"], "review")
         self.assertEqual(r["jobs"][1]["verification_status"], "not_checked")
+
+    def test_reassess_offline_preserves_original_check_time_and_status(self):
+        original = verify_candidates([greenhouse(), lever("example-aggregator"), web()], self.profile,
+                                     ATSClient(opener=FakeOpener([gh_payload()])))
+        with tempfile.TemporaryDirectory() as d:
+            p, o = Path(d) / "verified.json", Path(d) / "reassessed.json"
+            p.write_text(json.dumps(original))
+            with patch("verification.engine.ATSClient", side_effect=AssertionError("No client allowed")):
+                with patch("sys.stdout", new=io.StringIO()):
+                    self.assertEqual(main([str(p), "--reassess", "--output", str(o)]), 0)
+            result = json.loads(o.read_text())
+            self.assertEqual(result["mode"], "reassessment")
+            self.assertEqual(result["checked_at"], original["checked_at"])
+            self.assertEqual(result["ats_requests_attempted"], 0)
+            self.assertEqual(result["verification_counts"], original["verification_counts"])
+            self.assertEqual(result["decision_counts"], original["decision_counts"])
+            revised = MatchProfile(**{**self.profile.__dict__, "excluded_boards": ("example-demo",)})
+            self.assertEqual(reassess_report(p, revised)["recommended_count"], 0)
+            self.assertEqual(reassess_report(p, revised)["verification_counts"], original["verification_counts"])
+
+    def test_reassess_rejects_summary_dry_run_and_invalid_posting(self):
+        original = verify_candidates([greenhouse()], self.profile, ATSClient(opener=FakeOpener([gh_payload()])))
+        malformed = json.loads(json.dumps(original))
+        malformed["jobs"][0]["posting"]["locations"] = "not a list"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "report.json"
+            for invalid in (summary(original), {**original, "mode": "dry_run"}, malformed):
+                p.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    reassess_report(p, self.profile)
 
     def test_demo_input_rejected(self):
         with tempfile.TemporaryDirectory() as d:
