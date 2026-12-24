@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "companies": [
+    {
+      "company": "Razorpay",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "razorpaysoftwareprivatelimited",
+      "career_url": "https://job-boards.greenhouse.io/razorpaysoftwareprivatelimited"
+    },
+    {
+      "company": "Wayground",
+      "status": "configured",
+      "provider": "lever",
+      "board": "Wayground",
+      "career_url": "https://jobs.lever.co/Wayground"
+    },
+    {
+      "company": "CodeRabbit",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "coderabbit",
+      "career_url": "https://jobs.ashbyhq.com/coderabbit"
+    },
+    {
+      "company": "Databricks",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "databricks",
+      "career_url": "https://job-boards.greenhouse.io/databricks"
+    },
+    {
+      "company": "Neuron7",
+      "status": "configured",
+      "provider": "lever",
+      "board": "neuron7",
+      "career_url": "https://jobs.lever.co/neuron7"
+    },
+    {
+      "company": "Bolna AI",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "bolna",
+      "career_url": "https://jobs.ashbyhq.com/bolna"
+    },
+    {
+      "company": "OneTrust",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "onetrust",
+      "career_url": "https://job-boards.greenhouse.io/onetrust"
+    },
+    {
+      "company": "Doxel",
+      "status": "configured",
+      "provider": "lever",
+      "board": "doxel",
+      "career_url": "https://jobs.lever.co/doxel"
+    },
+    {
+      "company": "Juniper Square",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "junipersquare",
+      "career_url": "https://jobs.ashbyhq.com/junipersquare"
+    },
+    {
+      "company": "Smartsheet",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "smartsheet",
+      "career_url": "https://job-boards.greenhouse.io/smartsheet"
+    },
+    {
+      "company": "JumpCloud",
+      "status": "configured",
+      "provider": "lever",
+      "board": "jumpcloud",
+      "career_url": "https://jobs.lever.co/jumpcloud"
+    },
+    {
+      "company": "SPAN",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "span",
+      "career_url": "https://jobs.ashbyhq.com/span"
+    },
+    {
+      "company": "Rubrik",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "rubrik",
+      "career_url": "https://job-boards.greenhouse.io/rubrik"
+    },
+    {
+      "company": "Warner Music Group",
+      "status": "configured",
+      "provider": "lever",
+      "board": "wmg",
+      "career_url": "https://jobs.lever.co/wmg"
+    },
+    {
+      "company": "Fivetran",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "fivetran",
+      "career_url": "https://job-boards.greenhouse.io/fivetran"
+    },
+    {
+      "company": "DexCare",
+      "status": "configured",
+      "provider": "lever",
+      "board": "dexcarehealth",
+      "career_url": "https://jobs.lever.co/dexcarehealth"
+    },
+    {
+      "company": "MongoDB",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "mongodb",
+      "career_url": "https://job-boards.greenhouse.io/mongodb"
+    },
+    {
+      "company": "Okta",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "okta",
+      "career_url": "https://job-boards.greenhouse.io/okta"
+    },
+    {
+      "company": "Coupang",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "coupang",
+      "career_url": "https://job-boards.greenhouse.io/coupang"
+    },
+    {
+      "company": "Machinify India",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "machinify-india",
+      "career_url": "https://job-boards.greenhouse.io/machinify-india"
+    },
+    {
+      "company": "Google",
+      "status": "connector_pending",
+      "career_url": "https://www.google.com/about/careers/applications/",
+      "note": "Official careers site; a supported direct connector has not been implemented."
+    },
+    {
+      "company": "Amazon",
+      "status": "connector_pending",
+      "career_url": "https://www.amazon.jobs/en/",
+      "note": "Official careers site; a supported direct connector has not been implemented."
+    },
+    {
+      "company": "Microsoft",
+      "status": "connector_pending",
+      "career_url": "https://careers.microsoft.com/",
+      "note": "Official careers site; a supported direct connector has not been implemented."
+    },
+    {
+      "company": "Swiggy",
+      "status": "connector_pending",
+      "career_url": "https://careers.swiggy.in/",
+      "note": "Official careers site; a supported direct connector has not been implemented."
+    },
+    {
+      "company": "Freshworks",
+      "status": "connector_pending",
+      "career_url": "https://www.freshworks.com/company/careers/",
+      "note": "Official careers site; a supported direct connector has not been implemented."
+    }
+  ]
+}
