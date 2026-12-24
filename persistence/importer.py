@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import secrets
@@ -153,6 +154,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("report", type=Path)
     parser.add_argument("--dry-run", action="store_true", help="validate and count records without psql")
     parser.add_argument("--psql", default="psql", help="path to the existing psql executable")
+    parser.add_argument("--non-interactive", action="store_true", help="use an explicit local PGPASSFILE; never prompt")
     parser.add_argument("--database", help="target local PostgreSQL database")
     parser.add_argument("--user", default="postgres")
     parser.add_argument("--port", type=int, default=5432)
@@ -169,14 +171,20 @@ def main(args: list[str] | None = None) -> int:
         psql = shutil.which(opts.psql)
         if psql is None:
             raise ValueError("psql not found; pass --psql with the full executable path")
+        env = dict(os.environ)
+        if opts.non_interactive:
+            if not env.get("PGPASSFILE") or not Path(env["PGPASSFILE"]).is_file():
+                raise ValueError("--non-interactive requires an explicit existing PGPASSFILE")
+            env.pop("PGPASSWORD", None)
         # File instead of stdin keeps the terminal available for psql's masked
-        # password prompt. Password is never read or stored by Python.
+        # manual password prompt. Password is never read or stored by Python.
         with tempfile.TemporaryDirectory(prefix="job-intel-") as directory:
             script = Path(directory) / "import.sql"
             script.write_text(render_script(payload), encoding="ascii")
             result = subprocess.run([psql, "-X", "-q", "-v", "ON_ERROR_STOP=1",
                                      "-h", opts.host, "-p", str(opts.port), "-U", opts.user,
-                                     "-d", opts.database, "-W", "-f", str(script)], check=False)
+                                     "-d", opts.database, "-w" if opts.non_interactive else "-W",
+                                     "-f", str(script)], env=env, check=False)
             return 0 if result.returncode == 0 else 1
     except (ValueError, OSError) as exc:
         print(f"Import error: {exc}", file=sys.stderr)
