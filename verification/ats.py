@@ -261,7 +261,7 @@ class ATSClient:
         self.ashby_cache: dict[str, dict | FetchError] = {}
         self.rate_limited: set[str] = set()
 
-    def _get(self, provider: str, url: str) -> dict:
+    def _get(self, provider: str, url: str, *, allow_list: bool = False) -> dict | list:
         if provider in self.rate_limited:
             raise FetchError("ATS rate limit reached earlier in this run", status=429)
         if self.requests >= self.max_requests:
@@ -282,9 +282,40 @@ class ATSClient:
             raise FetchError("ATS network or timeout error") from None
         except (UnicodeError, ValueError):
             raise FetchError("ATS returned invalid JSON") from None
+        if allow_list and isinstance(result, list):
+            return result
         if not isinstance(result, dict) or result.get("error"):
             raise FetchError("ATS returned an unexpected response")
         return result
+
+    def fetch_board_page(self, provider: str, board: str, *, offset: int = 0, limit: int = 100) -> tuple[list, bool]:
+        """List published board entries; bool indicates possible next page.
+
+        All destinations are fixed public ATS APIs. The list is discovery
+        evidence only; the normal verifier rechecks selected posting IDs.
+        """
+        if not isinstance(provider, str) or provider not in SUPPORTED or not isinstance(board, str) or len(board) > 150 or board in {".", ".."} or not re.fullmatch(BOARD, board):
+            raise ValueError("Invalid ATS board")
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid board page")
+        token = quote(board, safe="")
+        if provider in {"lever", "lever_eu"}:
+            domain = "api.lever.co" if provider == "lever" else "api.eu.lever.co"
+            payload = self._get(provider, f"https://{domain}/v0/postings/{token}?mode=json&skip={offset}&limit={limit}", allow_list=True)
+            if not isinstance(payload, list):
+                raise FetchError("Lever board response lacked the expected list")
+            return payload, len(payload) >= limit
+        if offset != 0:
+            raise ValueError("This public board endpoint does not support pagination")
+        if provider == "greenhouse":
+            payload = self._get(provider, f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs")
+        else:
+            payload = self._get(provider, f"https://api.ashbyhq.com/posting-api/job-board/{token}")
+        jobs = payload.get("jobs")
+        if not isinstance(jobs, list):
+            raise FetchError("ATS board response lacked a jobs list")
+        total = obj(payload.get("meta")).get("total")
+        return jobs, type(total) is int and total > len(jobs)
 
     def verify(self, provider: str, board: str, job_id: str) -> Verification:
         if not _valid_identity(provider, board, job_id):
