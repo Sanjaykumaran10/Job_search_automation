@@ -37,7 +37,20 @@ python -m verification.engine discovery-results-first.json discovery-results.jso
 
 A smaller network test can use --max-requests 2. Re-running verification reads
 current ATS records again; this is a per-run request limit, not a persistent
-cache. No database writes or automatic scheduling are enabled.
+cache. To refine matching rules or change the local profile without spending
+any more search credits or making ATS requests, use a full saved verification
+report:
+
+```powershell
+python -m verification.engine verification-results.json --reassess --profile verification/profile.local.json --output verification-results-reassessed.json
+```
+
+Offline reassessment retains the original checked_at, sets reassessed_at and mode
+reassessment, and performs zero ATS requests. It does not refresh publication
+status, restore previously excluded postings, or convert failed or unsupported
+checks into confirmed jobs. To confirm current availability, run live verification.
+The original input is never overwritten. No database writes or automatic
+scheduling are enabled.
 
 ## API strategy
 
@@ -76,10 +89,18 @@ titles are filtered. Example aggregator exclusions are placeholders; replace or
 remove them according to your preferences.
 
 The simple rules look for plausible overall software experience requirements in
-official descriptions, including ranges and minimums. Preferred experience and
-technology-specific durations are not treated as confirmed total minimums.
-If overall experience is unclear or within the stretch range, the job needs
-review. Skill matches are words mentioned in the description, not a resume match
+official descriptions, including ranges and minimums, and distinguish required
+experience from optional skills. Explicit years developing applications in a
+programming language are reported separately, not treated as total professional
+experience. A role-specific minimum above the configured total plus stretch
+range filters the job; otherwise the role-specific experience still needs review.
+Generic tool durations do not establish overall experience. Advertisements with
+multiple qualification levels or alternative experience paths remain ambiguous
+instead of taking the highest number as a universal requirement. Backend product
+engineer titles are recognized; generic application engineer roles require
+explicit backend development evidence. Specialized firmware or safety titles
+remain review items. If overall experience is unclear or within the stretch
+range, the job needs review. Skill matches are words mentioned in the description, not a resume match
 or proof of meeting every requirement. Missing or ambiguous location and past
 application deadlines are handled conservatively. The default profile is
 illustrative, not a full user resume. Salary, visa/work authorization, notice
@@ -105,7 +126,8 @@ Decision:
 - recommended: published, matching target title and location, extracted minimum
   experience within the profile, and preferred skill evidence (if configured).
 - review: published but one or more dimensions are unknown, ambiguous, stretch,
-  or require review. No claim of eligibility is made.
+  or require review. Review categories distinguish stretch_only, uncertain,
+  and stretch_and_uncertain. No claim of eligibility is made.
 - filtered: obvious mismatch, excluded board, unavailable/unlisted posting, or
   expired deadline.
 - not_evaluated: not checked, unsupported, invalid or errored. Never recommended.
@@ -119,8 +141,8 @@ No scores or eligibility guarantees are fabricated.
 Exit code 0 = completed or dry run, including a valid empty recommendation list;
 2 = partial verification (some requests errored, were invalid, or unattempted
 due to budget); 1 = invalid input/configuration or I/O error. The CLI refuses
-synthetic demo/dry-run discovery input and refuses to overwrite a discovery
-input file with verification output.
+synthetic demo/dry-run discovery input and refuses to overwrite an input file
+with verification or reassessment output.
 
 ## Next: source persistence
 
