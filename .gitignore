@@ -7,3 +7,6 @@ __pycache__/
 discovery/profile.local.json
 reports/
 discovery-results*.json
+
+verification/profile.local.json
+verification-results*.json
