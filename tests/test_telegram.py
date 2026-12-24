@@ -92,6 +92,20 @@ class TelegramTests(unittest.TestCase):
         self.assertLessEqual(telegram.units(digest), telegram.MAX_TEXT_UNITS)
         self.assertIn("more in your local run report", digest)
 
+    def test_combined_source_coverage_digest(self):
+        report = {"status": "partial", "stages": {"import": "completed"},
+                  "company_discovery": {"boards_completed": 19, "boards_planned": 20,
+                                        "connector_pending": 5, "candidate_count": 24,
+                                        "candidate_limit_reached": True},
+                  "discovery": {"candidate_count": 29},
+                  "verification": {"verification_counts": {"published": 40},
+                                   "decision_counts": {"review": 2}, "duplicates_removed": 6}}
+        digest = telegram.format_digest(report)
+        for phrase in ("Company boards completed: 19/20", "Pending connectors: 5",
+                       "Company candidate cap reached", "Web search candidates: 29",
+                       "Duplicate candidates removed: 6", "Run needs attention"):
+            self.assertIn(phrase, digest)
+
     def test_child_environment_excludes_telegram_credentials(self):
         with patch.dict(os.environ, {telegram.TOKEN_ENV: TOKEN, telegram.CHAT_ENV: "123"}, clear=True):
             with patch("automation.runner.subprocess.run") as run:
