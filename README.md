@@ -22,6 +22,22 @@ This project aims to automate that process by:
 
 ---
 
+## Dynamic discovery (Phase 1)
+
+A Python discovery engine now searches for roles and locations before any company list is required. It uses the Brave Search API to find candidate postings, recognizes Greenhouse, Lever and Ashby board URLs, and deduplicates candidates into a JSON report. Results are **unverified**, not confirmed open jobs. The existing n8n/PostgreSQL workflow is unchanged.
+
+Try it without an API key:
+
+```bash
+python -m discovery.engine --dry-run
+python -m discovery.engine --demo
+python -m unittest discover -s tests -v
+```
+
+For configuration, live search and limitations, see [Dynamic discovery setup](docs/dynamic-discovery.md).
+
+---
+
 ## Current Features
 
 ### Data Collection
@@ -152,6 +168,7 @@ Stores workflow and API failures for troubleshooting.
 
 * Additional ATS integrations
 * Title-based job filtering
+* Dynamic search candidate discovery implemented separately; vacancy verification and database integration planned
 
 ### Planned
 
@@ -191,16 +208,23 @@ Build a scalable platform capable of aggregating job postings from multiple ATS 
 
 ```
 database/
-    companies.sql
-    jobs.sql
-    user_skills.sql
+    companies.sql.txt
+    jobs.sql.txt
+    user_skills.txt
     execution_history.sql
     error_logs.sql
 
 workflows/
-    greenhouse_workflow.json
+    Job V1.2.json
 
+discovery/
+    engine.py
+    demo.py
+    profile.example.json
+tests/
+    test_discovery.py
 docs/
+    dynamic-discovery.md
 
 README.md
 ```
