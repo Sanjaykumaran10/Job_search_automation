@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from discovery.company_monitor import Company, DEFAULT_REGISTRY, load_registry, choose_boards, monitor, main
+from discovery.company_monitor import (Company, DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAULT_DAILY_BOARD_REQUESTS,
+                                       load_registry, choose_boards, monitor, main)
 from persistence.importer import prepare
 from verification.ats import ATSClient
 from verification.engine import identity, read_reports, verify_candidates
@@ -27,25 +28,47 @@ def gh(job=123, title="Software Engineer I", location="Bengaluru"):
 class CompanyTests(unittest.TestCase):
     def test_seed_registry_and_round_robin_selection(self):
         companies = load_registry(DEFAULT_REGISTRY)
-        self.assertEqual(len(companies),35)
-        self.assertEqual(sum(c.status=="configured" for c in companies),30)
+        self.assertEqual(len(companies),55)
+        self.assertEqual(sum(c.status=="configured" for c in companies),50)
         self.assertEqual(sum(c.status=="connector_pending" for c in companies),5)
-        selected, next_offset, eligible = choose_boards(companies, 28, 6, PROFILE)
-        self.assertEqual((next_offset, eligible), (4,30))
+        selected, next_offset, eligible = choose_boards(companies, 48, 6, PROFILE)
+        self.assertEqual((next_offset, eligible), (4,50))
         self.assertEqual(len({c.company for c in selected}),6)
 
     def test_expanded_registry_fits_daily_budget(self):
         companies = load_registry(DEFAULT_REGISTRY)
-        selected, next_offset, eligible = choose_boards(companies, 0, 30, PROFILE)
-        self.assertEqual((len(selected), next_offset, eligible), (30, 0, 30))
+        selected, next_offset, eligible = choose_boards(companies, 0, MAX_DAILY_BOARDS, PROFILE)
+        self.assertEqual((len(selected), next_offset, eligible), (50, 0, 50))
         # Greenhouse/Ashby use one board list; Lever may use two bounded pages.
         self.assertLessEqual(sum(2 if c.provider in ("lever", "lever_eu") else 1
-                                 for c in selected), 40)
+                                 for c in selected), DEFAULT_DAILY_BOARD_REQUESTS)
         added, next_offset, _ = choose_boards(companies, 20, 10, PROFILE)
         self.assertEqual([c.company for c in added],
                          ["Meesho", "CRED", "Zeta", "InMobi", "Glean", "Twilio",
                           "Cloudflare", "Hevo Data", "SuperApp", "Appian"])
+        self.assertEqual(next_offset, 30)
+        added, next_offset, _ = choose_boards(companies, 30, 20, PROFILE)
+        self.assertEqual([c.company for c in added],
+                         ["Conviva", "FourKites", "Everpure", "GitLab", "Couchbase",
+                          "Platform Science", "Arcana Analytics", "Dscout", "Instawork",
+                          "Safe Security", "Mindtickle", "PDI Technologies", "ValGenesis",
+                          "Acceldata", "Sophos", "Abnormal AI", "AiPrise", "Avoca",
+                          "Supabase", "Secfix"])
         self.assertEqual(next_offset, 0)
+
+    def test_fifty_board_cli_preview_and_upper_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)/"profile.json"
+            profile.write_text(json.dumps({"experience_years":1.7,"locations":["Bengaluru"],
+                "country":"IN","allow_remote_in_country":True,"preferred_skills":["Java"],"excluded_boards":[]}))
+            with patch("sys.stdout", new=io.StringIO()) as output, patch("discovery.company_monitor.ATSClient") as client:
+                self.assertEqual(main(["--profile",str(profile),"--max-boards","50","--max-requests","80","--dry-run"]),0)
+                client.assert_not_called()
+            plan = json.loads(output.getvalue())
+            self.assertEqual(plan["boards_planned"],50)
+            self.assertEqual(plan["tavily_credits_used"],0)
+            with patch("sys.stderr", new=io.StringIO()):
+                self.assertEqual(main(["--profile",str(profile),"--max-boards","51","--dry-run"]),1)
 
     def test_registry_rejects_wrong_url_and_duplicate_board(self):
         with tempfile.TemporaryDirectory() as tmp:
