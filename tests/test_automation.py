@@ -85,6 +85,33 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(s["notification"]["status"], "delivery_unknown")
         self.assertTrue(Path(s["reports"]["verification"]).exists())
 
+    def test_neon_preflight_before_discovery_and_forward_config(self):
+        extra = ["--database", "exampledb", "--user", "runner", "--host", "ep-example.aws.neon.tech"]
+        self.assertEqual(self.run_main(extra), 0)
+        self.assertEqual([c[0] for c in self.calls], ["persistence.importer", "discovery.engine",
+                                                      "verification.engine", "persistence.importer"])
+        self.assertIn("--check-connection", self.calls[0][1])
+        for i in (0, 3):
+            self.assertIn("ep-example.aws.neon.tech", self.calls[i][1])
+            self.assertIn("runner", self.calls[i][1])
+        self.assertNotIn("--host", self.calls[1][1])
+
+    def test_neon_dry_run_no_database_or_search(self):
+        self.assertEqual(self.run_main(["--database", "exampledb", "--host", "ep-example.aws.neon.tech",
+                                        "--dry-run"], key=False), 0)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.root.exists())
+
+    def test_failed_neon_preflight_stops_search(self):
+        def fail_check(module, args, **kwargs):
+            self.calls.append((module, args, kwargs))
+            return 1
+        self.assertEqual(self.run_main(["--database", "exampledb", "--host", "ep-example.aws.neon.tech"],
+                                       mock=fail_check), 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("--check-connection", self.calls[0][1])
+        self.assertFalse(self.root.exists())
+
     def test_missing_key_prevents_any_stage(self):
         self.assertEqual(self.run_main(["--no-import"], key=False), 1)
         self.assertFalse(self.root.exists())
