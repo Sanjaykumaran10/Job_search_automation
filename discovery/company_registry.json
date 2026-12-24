@@ -212,6 +212,146 @@
       "career_url": "https://job-boards.greenhouse.io/appian"
     },
     {
+      "company": "Conviva",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "conviva",
+      "career_url": "https://job-boards.greenhouse.io/conviva"
+    },
+    {
+      "company": "FourKites",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "FourKites",
+      "career_url": "https://job-boards.greenhouse.io/FourKites"
+    },
+    {
+      "company": "Everpure",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "purestorage",
+      "career_url": "https://job-boards.greenhouse.io/purestorage"
+    },
+    {
+      "company": "GitLab",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "gitlab",
+      "career_url": "https://job-boards.greenhouse.io/gitlab"
+    },
+    {
+      "company": "Couchbase",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "couchbaseinc",
+      "career_url": "https://job-boards.greenhouse.io/couchbaseinc"
+    },
+    {
+      "company": "Platform Science",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "platformscience",
+      "career_url": "https://job-boards.greenhouse.io/platformscience"
+    },
+    {
+      "company": "Arcana Analytics",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "arcanaanalytics",
+      "career_url": "https://job-boards.greenhouse.io/arcanaanalytics"
+    },
+    {
+      "company": "Dscout",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "dscout",
+      "career_url": "https://job-boards.greenhouse.io/dscout"
+    },
+    {
+      "company": "Instawork",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "instawork",
+      "career_url": "https://job-boards.greenhouse.io/instawork"
+    },
+    {
+      "company": "Safe Security",
+      "status": "configured",
+      "provider": "lever",
+      "board": "safe",
+      "career_url": "https://jobs.lever.co/safe"
+    },
+    {
+      "company": "Mindtickle",
+      "status": "configured",
+      "provider": "lever",
+      "board": "mindtickle",
+      "career_url": "https://jobs.lever.co/mindtickle"
+    },
+    {
+      "company": "PDI Technologies",
+      "status": "configured",
+      "provider": "lever",
+      "board": "pditechnologies",
+      "career_url": "https://jobs.lever.co/pditechnologies"
+    },
+    {
+      "company": "ValGenesis",
+      "status": "configured",
+      "provider": "lever",
+      "board": "valgenesis",
+      "career_url": "https://jobs.lever.co/valgenesis"
+    },
+    {
+      "company": "Acceldata",
+      "status": "configured",
+      "provider": "lever",
+      "board": "acceldata",
+      "career_url": "https://jobs.lever.co/acceldata"
+    },
+    {
+      "company": "Sophos",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "sophos",
+      "career_url": "https://jobs.ashbyhq.com/sophos"
+    },
+    {
+      "company": "Abnormal AI",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "abnormal.ai",
+      "career_url": "https://jobs.ashbyhq.com/abnormal.ai"
+    },
+    {
+      "company": "AiPrise",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "aiprise",
+      "career_url": "https://jobs.ashbyhq.com/aiprise"
+    },
+    {
+      "company": "Avoca",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "avoca",
+      "career_url": "https://jobs.ashbyhq.com/avoca"
+    },
+    {
+      "company": "Supabase",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "supabase",
+      "career_url": "https://jobs.ashbyhq.com/supabase"
+    },
+    {
+      "company": "Secfix",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "secfix",
+      "career_url": "https://jobs.ashbyhq.com/secfix"
+    },
+    {
       "company": "Google",
       "status": "connector_pending",
       "career_url": "https://www.google.com/about/careers/applications/",
