@@ -1,4 +1,4 @@
-"""Run discovery, ATS verification and optional local PostgreSQL import once."""
+"""Run discovery, ATS verification and optional PostgreSQL import once."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import subprocess
@@ -16,7 +15,7 @@ import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
 from discovery.providers import PROVIDERS
-from persistence.importer import read_report
+from persistence.importer import read_report, database_options, database_args, validate_database
 from verification.matching import MatchProfile
 from notifications import telegram
 
@@ -81,7 +80,7 @@ def run_module(module: str, args: list[str], *, search_key: str | None = None) -
            if (k.upper() not in SECRET_NAMES or k.upper() == search_key)
            and k.upper() not in {telegram.TOKEN_ENV, telegram.CHAT_ENV}}
     if module != "persistence.importer":
-        env = {k: v for k, v in env.items() if k.upper() not in {"PGPASSWORD", "PGPASSFILE"}}
+        env = {k: v for k, v in env.items() if not k.upper().startswith("PG")}
     # Use the current interpreter, no shell, and the original console streams;
     # interactive psql can prompt directly for the database password.
     return subprocess.run([sys.executable, "-m", module, *args],
@@ -123,6 +122,7 @@ def plan(opts, profile: Profile, root: Path, offset: int) -> dict:
         "non_interactive": opts.non_interactive,
         "telegram_notification": opts.telegram,
         "database": opts.database if not opts.no_import else None,
+        "database_target": ("local" if opts.host in ("localhost", "127.0.0.1", "::1") else "neon") if not opts.no_import else None,
         "reports_directory": str(root),
     }
 
@@ -210,10 +210,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         else:
             result["stages"]["import"] = "running"
             write_json(summary_path, result)
-            import_args = [str(vpath), "--database", opts.database, "--user", opts.user,
-                           "--port", str(opts.port), "--psql", opts.psql]
-            if opts.non_interactive:
-                import_args.append("--non-interactive")
+            import_args = [str(vpath), *database_args(opts)]
             icode = run_module("persistence.importer", import_args)
             if icode != 0:
                 raise ValueError("database import failed; saved verification can be imported separately")
@@ -274,21 +271,15 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--reports-dir", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--max-queries", type=int, help="reduce configured discovery budget")
     parser.add_argument("--max-requests", type=int, default=25)
-    parser.add_argument("--database")
-    parser.add_argument("--psql", default="psql")
-    parser.add_argument("--user", default="postgres")
-    parser.add_argument("--port", type=int, default=5432)
+    database_options(parser)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
     parser.add_argument("--telegram", action="store_true", help="send one digest to the paired private Telegram chat")
-    parser.add_argument("--non-interactive", action="store_true", help="import using existing PGPASSFILE without a password prompt")
     parser.add_argument("--dry-run", action="store_true", help="preview chosen queries and stages, no network or state writes")
     opts = parser.parse_args(args)
     try:
         if (opts.max_queries is not None and not 1 <= opts.max_queries <= 100) or not 1 <= opts.max_requests <= 100:
             raise ValueError("request budgets must be integers from 1 to 100")
-        if not opts.no_import and (not opts.database or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.database)
-                                   or not re.fullmatch(r"[A-Za-z0-9_.-]+", opts.user) or not 1 <= opts.port <= 65535):
-            raise ValueError("specify a simple --database name (or --no-import), local username and valid port")
+        remote = False if opts.no_import else validate_database(opts)
         profile = Profile.load(opts.discovery_profile)
         match_profile = MatchProfile.load(opts.verification_profile)
         root = opts.reports_dir.resolve()
@@ -308,6 +299,10 @@ def main(args: list[str] | None = None) -> int:
         key = PROVIDERS[profile.search_provider].KEY_ENV
         if not os.environ.get(key, "").strip():
             raise ValueError(f"{key} is not set in this terminal; no search was run")
+        if remote:
+            validate_database(opts, live=True)
+            if run_module("persistence.importer", ["--check-connection", *database_args(opts)]) != 0:
+                raise ValueError("Neon connectivity or grants check failed; no search was run")
         return execute(opts, profile, match_profile, root, offset, planned)
     except (ValueError, OSError, telegram.TelegramError) as exc:
         print(f"Automation error: {exc}", file=sys.stderr)
