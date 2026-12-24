@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
+from discovery.company_monitor import DEFAULT_REGISTRY, choose_boards, load_registry
 from discovery.providers import PROVIDERS
 from persistence.importer import read_report, database_options, database_args, validate_database
 from verification.matching import MatchProfile
@@ -105,11 +106,45 @@ def discovery_report(path: Path, *, provider: str, planned: int, offset: int, to
     return report
 
 
-def plan(opts, profile: Profile, root: Path, offset: int) -> dict:
+def company_report(path: Path, planned: dict, code: int) -> dict:
+    report = read_json(path)
+    statuses = {0: "success", 1: "failed", 2: "partial"}
+    completed, attempted = report.get("boards_completed"), report.get("board_requests_attempted")
+    eligible, count = report.get("eligible_candidates"), report.get("candidate_count")
+    boards = report.get("boards")
+    if (report.get("schema_version") != 1 or report.get("mode") != "live"
+            or report.get("source") != "company_registry" or report.get("status") != statuses.get(code)
+            or report.get("registry_companies") != planned["registry_companies"]
+            or report.get("boards_planned") != planned["boards_planned"]
+            or report.get("eligible_boards") != planned["eligible_boards"]
+            or report.get("connector_pending") != planned["connector_pending"]
+            or report.get("board_offset") != 0 or report.get("planned_next_board_offset") != 0
+            or report.get("board_request_limit") != planned["board_request_limit"]
+            or report.get("candidate_limit") != planned["candidate_limit"]
+            or report.get("tavily_credits_used") != 0
+            or type(completed) is not int or not 0 <= completed <= planned["boards_planned"]
+            or type(attempted) is not int or not 0 <= attempted <= planned["board_request_limit"]
+            or type(eligible) is not int or type(count) is not int
+            or not 0 <= count <= min(eligible, planned["candidate_limit"])
+            or not isinstance(report.get("candidates"), list) or len(report["candidates"]) != count
+            or not isinstance(boards, list) or len(boards) != planned["boards_planned"]
+            or not all(isinstance(b, dict) for b in boards)
+            or [(b.get("provider"), b.get("board")) for b in boards] !=
+               [(b["provider"], b["board"]) for b in planned["boards"]]
+            or any(b.get("status") not in {"success", "partial", "failed"} for b in boards)
+            or sum(b.get("status") == "success" for b in boards) != completed
+            or (code == 0 and completed != planned["boards_planned"])
+            or (code == 2 and completed == planned["boards_planned"])
+            or (code == 1 and (count != 0 or completed != 0))):
+        raise ValueError("company monitor returned an inconsistent report")
+    return report
+
+
+def plan(opts, profile: Profile, root: Path, offset: int, match_profile=None, registry=None) -> dict:
     effective = replace(profile, max_queries=min(profile.max_queries, opts.max_queries)) if opts.max_queries else profile
     queries, next_offset = select_queries(effective, offset)
     adapter = PROVIDERS[profile.search_provider]
-    return {
+    result = {
         "search_provider": profile.search_provider,
         "query_offset": offset,
         "query_plan_size": len(generate_queries(profile)),
@@ -125,9 +160,21 @@ def plan(opts, profile: Profile, root: Path, offset: int) -> dict:
         "database_target": ("local" if opts.host in ("localhost", "127.0.0.1", "::1") else "neon") if not opts.no_import else None,
         "reports_directory": str(root),
     }
+    if registry is not None:
+        selected, _, eligible = choose_boards(registry, 0, 30, match_profile)
+        if len(selected) != eligible:
+            raise ValueError("Daily company monitoring supports at most 30 eligible boards; split the registry before running")
+        result["company_monitor"] = {
+            "registry_companies": len(registry), "eligible_boards": eligible,
+            "connector_pending": sum(c.status == "connector_pending" for c in registry),
+            "boards_planned": len(selected), "boards": [asdict(c) for c in selected],
+            "board_request_limit": opts.company_max_requests, "candidate_limit": opts.company_max_candidates,
+            "tavily_credits_used": 0,
+        }
+    return result
 
 
-def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, offset: int, planned: dict) -> int:
+def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, offset: int, planned: dict, registry=None) -> int:
     lock = acquire_lock(root)
     run_dir = None
     result = None
@@ -136,7 +183,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         # Check offset again AFTER acquiring lock: another completed run might
         # have updated it since the preflight.
         offset = offset_for(root, profile)
-        planned = plan(opts, profile, root, offset)
+        planned = plan(opts, profile, root, offset, match_profile, registry)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "Z-" + secrets.token_hex(4)
         run_dir = root / run_id
         run_dir.mkdir()
@@ -157,20 +204,63 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
             "stages": {"discovery": "pending", "verification": "pending", "import": "pending"},
             "reports": {"discovery": str(dpath), "verification": str(vpath)},
         }
+        inputs = []
+        input_count = 0
+        company_incomplete = False
+        if registry is not None:
+            cpath = run_dir / "company-discovery.json"
+            registry_config = run_dir / "company-registry.json"
+            write_json(registry_config, {"schema_version": 1, "companies": [asdict(c) for c in registry]})
+            result["reports"]["company_discovery"] = str(cpath)
+            result["stages"]["company_discovery"] = "running"
         write_json(summary_path, result)
+        if registry is not None:
+            cp = planned["company_monitor"]
+            ccode = run_module("discovery.company_monitor", [
+                "--registry", str(registry_config), "--profile", str(verification_config),
+                "--max-boards", str(cp["boards_planned"]), "--max-requests", str(cp["board_request_limit"]),
+                "--max-candidates", str(cp["candidate_limit"]), "--max-pages", "2", "--output", str(cpath)])
+            if ccode == 1 and not cpath.exists():
+                result["stages"]["company_discovery"] = "failed"
+                result["company_discovery"] = {"boards_planned": cp["boards_planned"], "boards_completed": 0,
+                                               "connector_pending": cp["connector_pending"], "candidate_count": 0}
+                company_incomplete = True
+            else:
+                creport = company_report(cpath, cp, ccode)
+                result["stages"]["company_discovery"] = creport["status"]
+                result["company_discovery"] = {k: creport[k] for k in (
+                    "registry_companies", "eligible_boards", "connector_pending", "boards_planned", "boards_completed",
+                    "board_requests_attempted", "board_request_limit", "eligible_candidates", "candidate_count",
+                    "candidate_limit", "tavily_credits_used")}
+                company_incomplete = ccode != 0 or creport["eligible_candidates"] > creport["candidate_count"]
+                if creport["eligible_candidates"] > creport["candidate_count"]:
+                    result["company_discovery"]["candidate_limit_reached"] = True
+                    result["stages"]["company_discovery"] = "partial"
+                if ccode in (0, 2):
+                    inputs.append(str(cpath))
+                    input_count += creport["candidate_count"]
         result["stages"]["discovery"] = "running"
         write_json(summary_path, result)
         discovery_args = ["--profile", str(discovery_config), "--query-offset", str(offset),
                           "--max-queries", str(planned["queries_planned"]), "--output", str(dpath)]
         dcode = run_module("discovery.engine", discovery_args, search_key=PROVIDERS[profile.search_provider].KEY_ENV)
-        report = discovery_report(dpath, provider=profile.search_provider, planned=planned["queries_planned"],
-                                  offset=offset, total=planned["query_plan_size"], code=dcode)
-        result["stages"]["discovery"] = report["status"]
-        result["discovery"] = {k: report.get(k) for k in (
-            "queries_attempted", "queries_completed", "candidate_count", "duplicates_removed",
-            "estimated_search_credits", "provider_reported_credits")}
-        if dcode == 1:
+        if dcode == 1 and registry is None:
             raise ValueError("discovery failed; no ATS or database stage was run")
+        if dcode == 1 and not dpath.exists():
+            result["stages"]["discovery"] = "failed"
+            result["discovery"] = {"candidate_count": 0}
+        else:
+            report = discovery_report(dpath, provider=profile.search_provider, planned=planned["queries_planned"],
+                                      offset=offset, total=planned["query_plan_size"], code=dcode)
+            result["stages"]["discovery"] = report["status"]
+            result["discovery"] = {k: report.get(k) for k in (
+                "queries_attempted", "queries_completed", "candidate_count", "duplicates_removed",
+                "estimated_search_credits", "provider_reported_credits")}
+            if dcode in (0, 2):
+                inputs.append(str(dpath))
+                input_count += report["candidate_count"]
+        if not inputs:
+            raise ValueError("No usable discovery report; neither source completed usable work")
         if dcode == 0:
             # Advance only once a successful discovery report is on disk.
             # A later failure can be recovered from that saved report, without
@@ -180,16 +270,20 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
             result["next_query_offset"] = report["next_query_offset"]
         else:
             result["next_query_offset"] = offset
-            result["notice"] = "Partial discovery: original query offset retained."
+            result["notice"] = "Incomplete web discovery: original query offset retained."
         result["stages"]["verification"] = "running"
         write_json(summary_path, result)
-        vcode = run_module("verification.engine", [str(dpath), "--profile", str(verification_config),
+        vcode = run_module("verification.engine", [*inputs, "--profile", str(verification_config),
                             "--max-requests", str(opts.max_requests), "--output", str(vpath)])
         if vcode not in (0, 2):
             raise ValueError("verification failed; no database stage was run")
         verified = read_json(vpath)
         if (verified.get("mode") != "verification" or verified.get("status") != ("success" if vcode == 0 else "partial")
-                or verified.get("input_candidates") != report["candidate_count"]
+                or verified.get("input_candidates") != input_count
+                or type(verified.get("duplicates_removed")) is not int
+                or type(verified.get("distinct_candidates")) is not int
+                or verified["duplicates_removed"] < 0
+                or verified["distinct_candidates"] + verified["duplicates_removed"] != input_count
                 or type(verified.get("ats_requests_attempted")) is not int
                 or not 0 <= verified["ats_requests_attempted"] <= opts.max_requests):
             raise ValueError("verification child returned an inconsistent report")
@@ -198,6 +292,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         payload = read_report(vpath)
         result["stages"]["verification"] = verified["status"]
         result["verification"] = {"ats_requests_attempted": verified["ats_requests_attempted"],
+                                  "duplicates_removed": verified.get("duplicates_removed", 0),
                                   **payload["counts"]}
         result["shortlist"] = [
             {"board": r["board"], "title": r["posting"]["title"], "locations": r["posting"]["locations"],
@@ -215,7 +310,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
             if icode != 0:
                 raise ValueError("database import failed; saved verification can be imported separately")
             result["stages"]["import"] = "completed"
-        code = 2 if dcode == 2 or vcode == 2 else 0
+        code = 2 if dcode != 0 or vcode == 2 or company_incomplete else 0
         result["status"] = "partial" if code == 2 else "success"
     except KeyboardInterrupt:
         if result is not None:
@@ -271,20 +366,27 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--reports-dir", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--max-queries", type=int, help="reduce configured discovery budget")
     parser.add_argument("--max-requests", type=int, default=25)
+    parser.add_argument("--company-monitor", action="store_true", help="also scan all configured company boards before web search")
+    parser.add_argument("--company-registry", type=Path, default=DEFAULT_REGISTRY)
+    parser.add_argument("--company-max-requests", type=int, default=40)
+    parser.add_argument("--company-max-candidates", type=int, default=60)
     database_options(parser)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
     parser.add_argument("--telegram", action="store_true", help="send one digest to the paired private Telegram chat")
     parser.add_argument("--dry-run", action="store_true", help="preview chosen queries and stages, no network or state writes")
     opts = parser.parse_args(args)
     try:
-        if (opts.max_queries is not None and not 1 <= opts.max_queries <= 100) or not 1 <= opts.max_requests <= 100:
+        if ((opts.max_queries is not None and not 1 <= opts.max_queries <= 100)
+                or not 1 <= opts.max_requests <= 100 or not 1 <= opts.company_max_requests <= 100
+                or not 1 <= opts.company_max_candidates <= 100):
             raise ValueError("request budgets must be integers from 1 to 100")
         remote = False if opts.no_import else validate_database(opts)
         profile = Profile.load(opts.discovery_profile)
         match_profile = MatchProfile.load(opts.verification_profile)
         root = opts.reports_dir.resolve()
         offset = offset_for(root, profile)
-        planned = plan(opts, profile, root, offset)
+        registry = load_registry(opts.company_registry) if opts.company_monitor else None
+        planned = plan(opts, profile, root, offset, match_profile, registry)
         if opts.dry_run:
             print(json.dumps({"status": "dry_run", **planned}, ensure_ascii=True, indent=2))
             return 0
@@ -297,13 +399,13 @@ def main(args: list[str] | None = None) -> int:
             if not passfile or not Path(passfile).is_file():
                 raise ValueError("--non-interactive requires an existing PGPASSFILE; no search was run")
         key = PROVIDERS[profile.search_provider].KEY_ENV
-        if not os.environ.get(key, "").strip():
+        if not os.environ.get(key, "").strip() and registry is None:
             raise ValueError(f"{key} is not set in this terminal; no search was run")
         if remote:
             validate_database(opts, live=True)
             if run_module("persistence.importer", ["--check-connection", *database_args(opts)]) != 0:
                 raise ValueError("Neon connectivity or grants check failed; no search was run")
-        return execute(opts, profile, match_profile, root, offset, planned)
+        return execute(opts, profile, match_profile, root, offset, planned, registry)
     except (ValueError, OSError, telegram.TelegramError) as exc:
         print(f"Automation error: {exc}", file=sys.stderr)
         return 1
