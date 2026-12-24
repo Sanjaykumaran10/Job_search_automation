@@ -55,7 +55,7 @@ See [verification setup and limitations](docs/job-verification.md) for profile s
 
 ## PostgreSQL storage (Phase 3)
 
-The additive `job_intel` schema supports text posting IDs across ATS providers, retains conclusive live-check history separately from matching assessments and provides a latest-jobs view. Exact report reimports are idempotent. The importer consumes full saved verification/reassessment reports using the existing local `psql` client and no new Python dependency. It does not alter the legacy public tables or infer closure from search absence. See [local PostgreSQL setup and limitations](docs/postgresql-storage.md). SQL execution and idempotency still require validation on local PostgreSQL.
+The additive `job_intel` schema supports text posting IDs across ATS providers, retains conclusive live-check history separately from matching assessments and provides a latest-jobs view. Exact report reimports are idempotent. The importer consumes full saved verification/reassessment reports using the existing local `psql` client and no new Python dependency. It does not alter the legacy public tables or infer closure from search absence. See [local PostgreSQL setup and limitations](docs/postgresql-storage.md). The migration, import transaction, repeat-import idempotency and out-of-order assessment history have been validated by the user on local PostgreSQL.
 
 ---
 
@@ -189,7 +189,7 @@ Stores workflow and API failures for troubleshooting.
 
 * Dynamic search candidate discovery and public ATS verification implemented and live-tested locally
 * Conservative title, location, experience and skill filtering
-* Additive multi-ATS PostgreSQL schema and importer implemented; local database validation pending
+* Additive multi-ATS PostgreSQL schema and importer implemented and validated locally
 
 ### Planned
 
