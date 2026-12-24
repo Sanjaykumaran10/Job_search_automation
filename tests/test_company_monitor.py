@@ -1,0 +1,120 @@
+"""Offline company-registry and public-board listing tests."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from discovery.company_monitor import Company, DEFAULT_REGISTRY, load_registry, choose_boards, monitor, main
+from persistence.importer import prepare
+from verification.ats import ATSClient
+from verification.engine import identity, read_reports, verify_candidates
+from verification.matching import MatchProfile
+from test_verification import FakeOpener, ID1, ID2, gh_payload, lever_payload, ashby_payload
+
+PROFILE = MatchProfile(1.7, .5, ("Bengaluru", "Bangalore"), "IN", True, ("Java", "SQL"), ())
+GH = Company("Example One", "configured", "https://job-boards.greenhouse.io/example-demo", "greenhouse", "example-demo")
+LEVER = Company("Example Two", "configured", "https://jobs.lever.co/example-demo", "lever", "example-demo")
+ASHBY = Company("Example Three", "configured", "https://jobs.ashbyhq.com/example-demo", "ashby", "example-demo")
+
+
+def gh(job=123, title="Software Engineer I", location="Bengaluru"):
+    return {"id":job, "title":title, "location":{"name":location},"internal_job_id":1}
+
+
+class CompanyTests(unittest.TestCase):
+    def test_seed_registry_and_round_robin_selection(self):
+        companies = load_registry(DEFAULT_REGISTRY)
+        self.assertEqual(len(companies),25)
+        self.assertEqual(sum(c.status=="configured" for c in companies),20)
+        selected, next_offset, eligible = choose_boards(companies, 18, 6, PROFILE)
+        self.assertEqual((next_offset, eligible), (4,20))
+        self.assertEqual(len({c.company for c in selected}),6)
+
+    def test_registry_rejects_wrong_url_and_duplicate_board(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"registry.json"
+            for companies in [
+                [{"company":"Fake","status":"configured","provider":"greenhouse","board":"example",
+                  "career_url":"https://other.example/example"}],
+                [{"company":"A","status":"configured","provider":"lever","board":"example",
+                  "career_url":"https://jobs.lever.co/example"},
+                 {"company":"B","status":"configured","provider":"lever","board":"example",
+                  "career_url":"https://jobs.lever.co/example"}]]:
+                path.write_text(json.dumps({"schema_version":1,"companies":companies}))
+                with self.assertRaises(ValueError):
+                    load_registry(path)
+
+    def test_official_endpoints_and_candidate_verification_compatibility(self):
+        opener = FakeOpener([{"jobs":[gh()]},
+                             [lever_payload(categories={"location":"Bangalore"},country="IN")],
+                             {"jobs":[ashby_payload(location="Bengaluru",address={"postalAddress":{"addressCountry":"IN"}})]}])
+        report = monitor([GH,LEVER,ASHBY], PROFILE, ATSClient(opener=opener),max_boards=3)
+        self.assertEqual(report["status"],"success")
+        self.assertEqual(report["candidate_count"],3)
+        self.assertEqual(report["tavily_credits_used"],0)
+        self.assertEqual(report["board_requests_attempted"],3)
+        self.assertTrue(all(identity(c)[1] is None for c in report["candidates"]))
+        self.assertTrue(all(c["verification_status"]=="unverified" for c in report["candidates"]))
+        urls = [r.full_url for r in opener.requests]
+        self.assertEqual(urls,["https://boards-api.greenhouse.io/v1/boards/example-demo/jobs",
+                               "https://api.lever.co/v0/postings/example-demo?mode=json&skip=0&limit=100",
+                               "https://api.ashbyhq.com/posting-api/job-board/example-demo"])
+        verified = verify_candidates(report["candidates"], PROFILE, ATSClient(opener=FakeOpener([
+            gh_payload(location={"name":"Bengaluru"}), lever_payload(categories={"location":"Bangalore"},country="IN"),
+            {"jobs":[ashby_payload(location="Bengaluru",address={"postalAddress":{"addressCountry":"IN"}})]}])))
+        self.assertEqual(prepare(verified)["counts"]["definitive_records"],3)
+
+    def test_screening_and_fair_board_caps(self):
+        opener = FakeOpener([{"jobs":[gh(123),gh(124),gh(125,title="Senior Software Engineer"),
+                              gh(126,location="New York"),gh(123), {"id":127,"title":"General interest","internal_job_id":None}]},
+                             [lever_payload(categories={"location":"Bengaluru"}, country="IN")]])
+        report = monitor([GH,LEVER],PROFILE,ATSClient(opener=opener),max_boards=2,max_candidates=2)
+        self.assertEqual([x["provider"] for x in report["candidates"]],["greenhouse","lever"])
+        self.assertEqual(report["boards"][0]["screened_role"],1)
+        self.assertEqual(report["boards"][0]["screened_location"],1)
+        self.assertEqual(report["boards"][0]["duplicate_entries"],1)
+        self.assertEqual(report["boards"][0]["unlisted_entries"],1)
+        self.assertEqual(report["eligible_candidates"],3)
+
+    def test_foreign_ashby_identity_and_unlisted_rejected(self):
+        foreign = ashby_payload(job=ID2,jobUrl=f"https://jobs.ashbyhq.com/other-board/{ID2}")
+        report = monitor([ASHBY], PROFILE, ATSClient(opener=FakeOpener([
+            {"jobs":[foreign,ashby_payload(isListed=False)]}])))
+        self.assertEqual(report["status"],"partial")
+        self.assertEqual(report["candidate_count"],0)
+        self.assertEqual(report["boards"][0]["invalid_entries"],1)
+        self.assertEqual(report["boards"][0]["unlisted_entries"],1)
+
+    def test_lever_pagination_budget_and_partial(self):
+        entries = [lever_payload(id=f"{i:08x}-bbbb-4ccc-8ddd-eeeeeeeeeeee",categories={"location":"Bengaluru"},country="IN")
+                   for i in range(100)]
+        opener = FakeOpener([entries, []])
+        report = monitor([LEVER],PROFILE,ATSClient(opener=opener),max_pages=2,max_candidates=5)
+        self.assertEqual(report["status"],"success")
+        self.assertIn("skip=100",opener.requests[1].full_url)
+        self.assertEqual(report["candidate_count"],5)
+        report = monitor([LEVER],PROFILE,ATSClient(opener=FakeOpener([entries])),max_pages=1)
+        self.assertEqual(report["status"],"partial")
+
+    def test_rate_limit_and_empty_board_distinguished(self):
+        second=Company("Other", "configured", "https://job-boards.greenhouse.io/other","greenhouse","other")
+        opener = FakeOpener([HTTPError("https://example.org",429,"rate",{},None),{"jobs":[]}])
+        report=monitor([GH,second,ASHBY],PROFILE,ATSClient(opener=opener))
+        self.assertEqual(report["status"],"partial")
+        self.assertEqual(report["board_requests_attempted"],2)
+        self.assertEqual([b["status"] for b in report["boards"]],["failed","failed","success"])
+        self.assertEqual(report["candidate_count"],0)
+
+    def test_dry_run_no_network_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"dry.json"
+            args=["--profile","verification/profile.example.json","--dry-run","--output",str(out)]
+            with patch("discovery.company_monitor.ATSClient", side_effect=AssertionError("network")):
+                with patch("sys.stdout",new=io.StringIO()),patch("sys.stderr",new=io.StringIO()):
+                    self.assertEqual(main(args),0)
+                    self.assertEqual(main(args),1)
+            with self.assertRaises(ValueError):
+                read_reports([out])
