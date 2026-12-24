@@ -238,6 +238,44 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertFalse(self.calls)
 
+    def test_remote_opt_in_keeps_all_local_and_remote_scopes(self):
+        profile = runner.Profile(("Software Engineer I",), ("Bengaluru India",),
+                                 ("greenhouse", "lever", "ashby"), max_queries=3)
+        match_profile = MatchProfile(1.7, .5, ("Bengaluru",), "IN", True, ("Java",), ())
+        effective = runner.include_remote(profile, match_profile)
+        self.assertEqual(effective.max_queries, 6)
+        planned = runner.generate_queries(effective)
+        self.assertEqual(len(planned), 6)
+        self.assertEqual({q.scope for q in planned if q.location == "Bengaluru India"}, set(profile.scopes))
+        self.assertEqual({q.scope for q in planned if q.location == "Remote India or worldwide"}, set(profile.scopes))
+        self.assertEqual(runner.include_remote(effective, match_profile), effective)
+        self.assertNotEqual(runner.fingerprint(profile), runner.fingerprint(effective))
+        for country, allowed in [("CA", True), ("IN", False)]:
+            with self.assertRaises(ValueError):
+                runner.include_remote(profile, MatchProfile(1.7, .5, ("Bengaluru",), country, allowed, ("Java",), ()))
+
+    def test_remote_dry_run_is_offline_and_bounded(self):
+        profile_path = Path(self.temp.name) / "remote-discovery.json"
+        profile_path.write_text(json.dumps({
+            "roles": ["Software Engineer I"], "locations": ["Bengaluru India"],
+            "scopes": ["greenhouse", "lever", "ashby"], "country": "IN", "max_queries": 3}))
+        match_path = Path(self.temp.name) / "remote-verification.json"
+        match_path.write_text(json.dumps({
+            "experience_years": 1.7, "locations": ["Bengaluru"], "country": "IN",
+            "allow_remote_in_country": True, "preferred_skills": ["Java"], "excluded_boards": []}))
+        with patch.dict(os.environ, {}, clear=True), patch("automation.runner.run_module") as child:
+            with patch("sys.stdout", new=io.StringIO()) as output:
+                code = runner.main(["--discovery-profile", str(profile_path), "--verification-profile", str(match_path),
+                                    "--reports-dir", str(self.root), "--include-remote", "--company-monitor",
+                                    "--max-queries", "6", "--max-requests", "100", "--no-import", "--dry-run"])
+            child.assert_not_called()
+        self.assertEqual(code, 0)
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan["queries_planned"], 6)
+        self.assertEqual(plan["max_ats_requests"], 100)
+        self.assertEqual(sum("Remote India or worldwide" == q["location"] for q in plan["queries"]), 3)
+        self.assertFalse(self.root.exists())
+
     def test_hybrid_combines_and_deduplicates_before_single_import(self):
         self.assertEqual(self.run_main(self.hybrid + ["--database", "exampledb"]), 0)
         self.assertEqual([c[0] for c in self.calls], ["discovery.company_monitor", "discovery.engine",
