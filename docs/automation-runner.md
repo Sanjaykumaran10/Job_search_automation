@@ -39,6 +39,42 @@ put API keys or passwords in profiles, Git, command history or reports.
 Add `--no-import` to test discovery and verification without database writes;
 in this mode no database name or psql executable is required.
 
+## Hybrid company monitoring
+
+Company monitoring is opt-in; existing search-only commands still behave as
+before. Preview the combined run with:
+
+```powershell
+py -m automation.runner --company-monitor --max-queries 3 --max-requests 90 --no-import --dry-run
+```
+
+Remove `--dry-run` for a real, read-only pilot (no database import or Telegram).
+The runner scans every configured, non-excluded official ATS board first
+(up to 30; larger registries require a separate rotation design). The default
+registry currently has 20 configured boards and 5 pending connectors.
+The company scanner uses up to 40 public board requests and retains up to
+60 candidates, adjustable with `--company-max-requests` and
+`--company-max-candidates`. It consumes no Tavily credits. The separate web
+search still follows the configured provider, profile and query offset.
+The 90-request verification budget in this example covers up to 60 company
+candidates plus 30 web results at 10 results per query; duplicates and ATS
+caching can reduce actual requests. Explicit caps apply even when more jobs exist.
+
+The two live discovery files pass through a single official verification and
+deduplication stage (company candidates first), a single optional import,
+and a single optional Telegram digest. A validated report with usable results
+still proceeds if the other source fails; the overall run is partial and exits
+2. If neither source produces usable work, or a report is inconsistent, the
+run fails. A truncated company candidate list is also marked partial.
+Missing or unvisited listings are never interpreted as closed jobs. A pending
+connector is not scanned. This mode does not change the database schema,
+source profiles, or search rotation checkpoint format.
+
+Additional private reports: `company-discovery.json` and
+`company-registry.json` (the registry snapshot). The summary and digest expose
+company-board coverage, candidate counts, pending connectors and verification
+duplicates. The digest still describes the current run, not necessarily new jobs.
+
 A run may spend search credits even if verification or import subsequently
 fails; check provider usage and disable paid overage on your search account.
 The runner limits each execution, not monthly totals.
@@ -75,7 +111,8 @@ Keep reports on your local computer; they contain preferences and job data.
 - Exit 1: a preflight/stage failed or the run was interrupted. Inspect saved
   reports and run-summary.json. Nothing is silently retried or paid for again.
 
-If discovery fails, the later stages are not run. If verification fails,
+If search-only discovery fails, the later stages are not run. In hybrid
+mode one valid source can continue as described above. If verification fails,
 the import is not run. Inconclusive checks remain unverified; they are not
 closure evidence. If a verified report exists after a database failure,
 rerun `persistence.importer` on that exact file (see postgresql-storage.md).
