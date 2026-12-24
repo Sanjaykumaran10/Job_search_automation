@@ -17,6 +17,9 @@ $keyName = $null
 $oldPassfile = [Environment]::GetEnvironmentVariable('PGPASSFILE', 'Process')
 $oldPassword = [Environment]::GetEnvironmentVariable('PGPASSWORD', 'Process')
 $keyChanged = $false
+$oldTelegramToken = [Environment]::GetEnvironmentVariable('TELEGRAM_BOT_TOKEN', 'Process')
+$oldTelegramChat = [Environment]::GetEnvironmentVariable('TELEGRAM_CHAT_ID', 'Process')
+$telegramChanged = $false
 
 try {
     $directory = Initialize-JobSecretDirectory
@@ -65,6 +68,19 @@ try {
     # needed for the psql executable path on Windows.
     if ($psql.Contains('"')) { throw 'Invalid psql executable path.' }
     $argumentLine = "-m automation.runner --database $Database --user $dbUser --port $Port --psql `"$psql`" --max-queries $MaxQueries --max-requests $MaxRequests --non-interactive"
+    # Telegram is opt-in: only a successfully paired encrypted credential
+    # file enables delivery. Existing scheduled task arguments stay unchanged.
+    $telegramFile = Join-Path $directory 'telegram.credential.xml'
+    if (Test-Path -LiteralPath $telegramFile) {
+        $telegram = Import-Clixml -LiteralPath $telegramFile
+        if (-not ($telegram -is [PSCredential]) -or $telegram.UserName -notmatch '^[1-9][0-9]{0,18}$') {
+            throw 'Invalid Telegram pairing; initialize it again before scheduled delivery.'
+        }
+        $telegramChanged = $true
+        [Environment]::SetEnvironmentVariable('TELEGRAM_BOT_TOKEN', $telegram.GetNetworkCredential().Password, 'Process')
+        [Environment]::SetEnvironmentVariable('TELEGRAM_CHAT_ID', $telegram.UserName, 'Process')
+        $argumentLine += ' --telegram'
+    }
     $process = Start-Process -FilePath $python -ArgumentList $argumentLine -WorkingDirectory $repo -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $exitCode = $process.ExitCode
     Write-Output "Runner exit code: $exitCode"
@@ -74,6 +90,10 @@ try {
     Write-Error -Message $_.Exception.Message -ErrorAction Continue
 } finally {
     if ($keyChanged) { [Environment]::SetEnvironmentVariable($keyName, $oldKey, 'Process') }
+    if ($telegramChanged) {
+        [Environment]::SetEnvironmentVariable('TELEGRAM_BOT_TOKEN', $oldTelegramToken, 'Process')
+        [Environment]::SetEnvironmentVariable('TELEGRAM_CHAT_ID', $oldTelegramChat, 'Process')
+    }
     [Environment]::SetEnvironmentVariable('PGPASSFILE', $oldPassfile, 'Process')
     [Environment]::SetEnvironmentVariable('PGPASSWORD', $oldPassword, 'Process')
     if ($passfile -and (Test-Path -LiteralPath $passfile)) {
