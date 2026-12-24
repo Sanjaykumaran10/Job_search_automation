@@ -38,6 +38,21 @@ The default Tavily adapter uses basic searches only; Exa is optional and capped 
 
 ---
 
+## Official ATS verification (Phase 2)
+
+The verification engine reads an existing live discovery JSON report, retrieves exact public postings through Greenhouse, Lever (global/EU) and Ashby, and records the verified title, location and description. General web pages remain unverified. A conservative rules-based filter separates recommendations, manual review and rejected candidates. This step needs no search API key and performs no application submissions or database writes.
+
+```bash
+cp verification/profile.example.json verification/profile.local.json
+# Customize your local profile before verifying jobs.
+python -m verification.engine discovery-results.json --profile verification/profile.local.json --dry-run
+python -m verification.engine discovery-results.json --profile verification/profile.local.json --output verification-results.json
+```
+
+See [verification setup and limitations](docs/job-verification.md) for profile settings, request budgets, status definitions and how to reuse multiple saved reports.
+
+---
+
 ## Current Features
 
 ### Data Collection
@@ -166,13 +181,13 @@ Stores workflow and API failures for troubleshooting.
 
 ### In Progress
 
-* Additional ATS integrations
-* Title-based job filtering
-* Dynamic search candidate discovery implemented separately; vacancy verification and database integration planned
+* Dynamic search candidate discovery and public ATS verification implemented as separate Python stages; live verification remains to be validated
+* Conservative title, location, experience and skill filtering
+* Multi-ATS PostgreSQL integration planned
 
 ### Planned
 
-* Lever integration
+* Lever/Ashby integration with the legacy persistence workflow
 * Workday integration
 * SAP SuccessFactors integration
 * Job recommendation engine
@@ -222,11 +237,18 @@ discovery/
     providers.py
     demo.py
     profile.example.json
+verification/
+    engine.py
+    ats.py
+    matching.py
+    profile.example.json
 tests/
     test_discovery.py
     test_providers.py
+    test_verification.py
 docs/
     dynamic-discovery.md
+    job-verification.md
 
 README.md
 ```
