@@ -212,6 +212,12 @@ Stores workflow and API failures for troubleshooting.
 
 ---
 
+## Direct company monitoring (pilot)
+
+See [Company registry and direct monitoring](docs/company-monitoring.md). The pilot has 25 registry entries: 20 configured public ATS boards and five pending career-site connectors. Run it separately before changing the daily cloud schedule; no Tavily credits are used.
+
+---
+
 ## Project Goals
 
 Build a scalable platform capable of aggregating job postings from multiple ATS providers into a unified database and providing personalized recommendations based on user skills.
@@ -251,6 +257,8 @@ workflows/
 discovery/
     engine.py
     providers.py
+    company_monitor.py
+    company_registry.json
     demo.py
     profile.example.json
 verification/
@@ -277,6 +285,7 @@ tests/
     test_persistence.py
     test_automation.py
     test_telegram.py
+    test_company_monitor.py
 docs/
     dynamic-discovery.md
     job-verification.md
@@ -284,6 +293,8 @@ docs/
     automation-runner.md
     windows-scheduler.md
     telegram-notifications.md
+    neon-migration.md
+    company-monitoring.md
 
 README.md
 ```
