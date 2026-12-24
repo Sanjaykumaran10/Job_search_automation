@@ -94,6 +94,8 @@ ORDER BY decision, review_category, company_name;
 ## Validation status
 
 Offline Python tests cover report validation, content identity, mode/timestamp
-preservation, SQL literal isolation and local psql invocation. They do not
-execute PostgreSQL SQL. The migration and transactional idempotency must be
-validated in a local PostgreSQL instance before scheduling imports.
+preservation, SQL literal isolation and local psql invocation. The user also
+validated the migration on PostgreSQL 17, a successful import, exact repeat
+import idempotency, and importing an older matching assessment without adding
+new live checks or changing the latest-jobs decision counts. Scheduling and
+new live observation refreshes remain separate future work.
