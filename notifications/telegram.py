@@ -157,6 +157,15 @@ def format_digest(report: dict) -> str:
     verification = report.get("verification")
     stages = report.get("stages")
     stages = stages if isinstance(stages, dict) else {}
+    company = report.get("company_discovery")
+    if isinstance(company, dict):
+        lines += [f"Company boards completed: {company.get('boards_completed', 0)}/{company.get('boards_planned', 0)}",
+                  f"Company candidates: {company.get('candidate_count', 0)} | Pending connectors: {company.get('connector_pending', 0)}"]
+        if company.get("candidate_limit_reached") is True:
+            lines.append("Company candidate cap reached; some listings were not verified.")
+        web = report.get("discovery")
+        if isinstance(web, dict):
+            lines.append(f"Web search candidates: {web.get('candidate_count', 0)}")
     if isinstance(verification, dict):
         counts = verification.get("verification_counts", {})
         decisions = verification.get("decision_counts", {})
@@ -164,6 +173,8 @@ def format_digest(report: dict) -> str:
         decisions = decisions if isinstance(decisions, dict) else {}
         lines += [f"Published postings: {counts.get('published', 0)}",
                   f"Recommended: {decisions.get('recommended', 0)} | Review: {decisions.get('review', 0)}"]
+        if isinstance(company, dict):
+            lines.append(f"Duplicate candidates removed: {verification.get('duplicates_removed', 0)}")
     if stages.get("import") not in ("completed", "skipped"):
         lines.append("Database import did not complete. Check local logs.")
     if status != "success":
