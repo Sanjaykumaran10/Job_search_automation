@@ -63,22 +63,29 @@ SENIOR = re.compile(r"\b(?:senior|sr\.?|staff|principal|lead|director|manager|ar
                     r"|\bsde[3-9]\b", re.I)
 OTHER_ROLE = re.compile(r"\b(?:front[ -]?end|dev[ -]?ops|sre|site reliability|research|quality assurance|qa|"
                         r"test engineer|data engineer|machine learning engineer|sales|pre-sales|solutions? architect|"
-                        r"support engineer|security engineer|network engineer|intern(?:ship)?|apprentice)\b", re.I)
+                        r"support engineer|security engineer|network engineer|intern(?:ship)?|apprentice|"
+                        r"software (?:development )?engineer in test|sdet\d*|"
+                        r"(?:ai[ /-]+)?ml[ /-]*ops|machine learning ops|content developer|"
+                        r"(?:salesforce|shopify) (?:developer|engineer|administrator)|"
+                        r"(?:mobile\s+)?ios|android (?:developer|engineer)|"
+                        r"firmware|embedded|functional safety)\b", re.I)
 TARGET = re.compile(r"\b(?:software\s+(?:development\s+)?(?:engineer|developer)|back[ -]?end\s+"
                     r"(?:software\s+)?(?:engineer|developer)|java\s+(?:software\s+)?(?:engineer|developer)|"
                     r"sde(?:\s*[-–]?\s*[12i]{1,2})?|application developer)\b", re.I)
 FULLSTACK = re.compile(r"\bfull[ -]?stack\b", re.I)
 BACKEND_PRODUCT = re.compile(r"\bproduct\s+engineer\s*[,–—:-]?\s*back[ -]?end\b", re.I)
 APPLICATION_ENGINEER = re.compile(r"\bapplication\s+engineer\b", re.I)
-SPECIALIZED = re.compile(r"\b(?:firmware|embedded|functional safety)\b", re.I)
 
 def role_fit(title: str, description: str = "") -> str:
     if not title.strip():
         return "unknown"
     if SENIOR.search(title) or OTHER_ROLE.search(title):
         return "mismatch"
-    if FULLSTACK.search(title) or SPECIALIZED.search(title):
-        return "unknown"
+    if FULLSTACK.search(title):
+        # Full-stack is relevant only when server-side development is explicit.
+        return "match" if re.search(
+            r"\b(?:back[ -]?end|server[ -]side)\s+(?:services?|applications?|development|engineering|apis?|systems?)\b",
+            description, re.I) else "unknown"
     if BACKEND_PRODUCT.search(title):
         return "match"
     if APPLICATION_ENGINEER.search(title):
@@ -95,6 +102,7 @@ _COUNTRY_ALIASES = {
     "DE": ("germany", "de"), "SG": ("singapore", "sg"),
     "KR": ("south korea", "korea", "kr", "kor"), "JP": ("japan", "jp"),
     "AE": ("united arab emirates", "uae", "ae"),
+    "BG": ("bulgaria", "bg"),
 }
 
 
@@ -115,6 +123,14 @@ def location_fit(post: Posting, profile: MatchProfile) -> str:
     remote = (post.workplace_type or "").lower() == "remote" or any(
         _contains(x, "remote") for x in locations)
     explicit_target = any(_contains(joined, city) for city in profile.locations)
+    # An explicit title restriction (not a generic country mention) is
+    # secondary evidence; conflicting official office data remains uncertain.
+    title_restriction = re.search(
+        r"\bremote\s+(?:eligible|based)\s+in\s+([^()|;]+?)(?:\s*[)|;]|$)", post.title, re.I)
+    if title_restriction:
+        title_country = known_country(title_restriction.group(1))
+        if title_country and title_country != profile.country:
+            return "unknown" if explicit_target or profile.country in countries else "mismatch"
     # A conflicting explicit country may refer to a different office;
     # the public ATS fields are not always linked precisely to each city.
     if explicit_target and countries and profile.country not in countries:
@@ -156,12 +172,19 @@ YEARS = re.compile(r"(?<![\w.])(?P<minimum>\d{1,2}(?:\.\d+)?)\s*"
                    r"(?:years?|yrs?)\b", re.I)
 GENERAL_EXPERIENCE = re.compile(r"\b(?:software|backend|back-end|full-stack|full stack)\s+(?:engineering|development|developer|engineer|experience)"
                                 r"|\b(?:professional|industry|relevant|work|commercial|overall)\s+(?:coding\s+)?experience\b"
-                                r"|\bexperience\s+(?:in|as)\s+(?:a\s+)?(?:software|backend|back-end|full-stack|full stack|the position offered)\b",
+                                r"|\bexperience\s+(?:in|as)\s+(?:(?:a|the)\s+)?(?:software|backend|back-end|full-stack|full stack|position offered)\b",
                                 re.I)
 ROLE_SPECIFIC_EXPERIENCE = re.compile(
-    r"experience\s+(?:in|with)\s+(?:java|python|c\+\+|c#|golang|go|javascript|typescript|ruby|rust|kotlin|scala|swift|php|\.net)\s+(?:application\s+|software\s+)?(?:development|engineering|programming)\b", re.I)
+    r"experience\s+(?:(?:in|with)\s+|working\s+in\s+)"
+    r"(?:java|python|c\+\+|c#|golang|go|javascript|typescript|ruby|rust|kotlin|scala|swift|php|\.net)"
+    r"\s+(?:(?:application\s+|software\s+)?(?:development|engineering|programming)|full[ -]stack|with\s+(?:solid\s+)?full[ -]stack\s+experience)\b"
+    r"|(?:experience\s+(?:in|with)\s+)?(?:data engineering|mobile engineering|medical coding)\b"
+    r"|(?:of\s+)?(?:experience\s+)?(?:in\s+(?:a\s+)?)?(?:salesforce (?:developer|administrator)|shopify development)\b"
+    r"|experience\s+in\s+(?:at least one\s+)?back[ -]?end (?:programming\s+)?language\b"
+    r"|required\s+in\s+ai[ /-]+ml[ /-]*ops\b", re.I)
 ON_JOB_EXPERIENCE = re.compile(r"(?:on[ -]the[ -]job\s+experience|experience\s+(?:in\s+)?(?:the\s+)?(?:shipping|building|developing|delivering)\s+(?:enterprise\s+)?software)\b", re.I)
 LEVEL_LABEL = re.compile(r"\b(junior|entry[ -]level|mid[ -]level|senior|staff|principal|lead)\s*:", re.I)
+PAREN_LEVEL_LABEL = re.compile(r"\byears?\s*\((junior|entry[ -]level|mid[ -]level|senior|staff|principal|lead)\)", re.I)
 PREFERENCE = re.compile(r"\b(?:preferred|preferably|recommended|nice to have|bonus|desirable|a plus|ideally)\b", re.I)
 ROLE_SECTION = re.compile(
     r"(?:job description|job summary|job overview|job details|about (?:the|this) (?:role|job|position)|"
@@ -171,6 +194,16 @@ ROLE_SECTION = re.compile(
 HIRING_INTRO = re.compile(
     r"^\s*(?:we(?:'re|’re| are) (?:looking for|seeking|hiring)|"
     r"we (?:seek|are recruiting)|the ideal candidate (?:has|will have|should have))\b", re.I)
+SHARED_LEVEL_REQUIREMENT = re.compile(
+    r"(?<![\w.])(?P<senior>[0-9]{1,2})\+?\s+years?\s*\(senior\)\s*/\s*"
+    r"(?P<staff>[0-9]{1,2})\+?\s+years?\s*\(staff\)\s+of\s+"
+    r"(?:backend|back-end|software|full[ -]stack)\s+(?:engineering|development)\s+experience\b", re.I)
+
+
+def _normalize_requirement_text(description: str) -> str:
+    # Repair only the common UTF-8/Windows-1252 dash corruption observed in
+    # exported descriptions; do not re-encode the whole text.
+    return description.replace("â€“", "–").replace("â€”", "—").replace("−", "–")
 
 
 def extract_experience(description: str) -> list[dict]:
@@ -182,12 +215,12 @@ def extract_experience(description: str) -> list[dict]:
     """
     evidence: list[dict] = []
     section = ""
-    for line in description.splitlines():
+    for line in _normalize_requirement_text(description).splitlines():
         low = line.strip().lower().strip(":# -")
         if len(low) < 75 and not YEARS.search(low):
             if re.fullmatch(r"(?:preferred|desired|bonus|nice.to.have)(?:\s+\w+){0,5}", low):
                 section = "preferred"
-            elif re.fullmatch(r"(?:requirements|qualifications|required|minimum|what you.ll need|who you are|what we require)(?:\s+\w+){0,5}", low):
+            elif re.fullmatch(r"(?:requirements|qualifications|required|minimum|what you.ll need|experience you.ll need|who you are|what we require)(?:\s+\w+){0,5}", low):
                 section = "required"
             elif ROLE_SECTION.fullmatch(low):
                 section = "required"
@@ -200,6 +233,17 @@ def extract_experience(description: str) -> list[dict]:
             if HIRING_INTRO.match(line) and re.search(r"\b(?:software|backend|engineer|developer|candidate)\b", line[:160], re.I):
                 section = "required"
             else:
+                continue
+        shared = SHARED_LEVEL_REQUIREMENT.search(line)
+        if shared and not re.search(r"\bor\b", line, re.I):
+            # Two explicitly labeled minima with one common occupational
+            # requirement establish a floor, not the highest seniority level.
+            floor = min(int(shared.group("senior")), int(shared.group("staff")))
+            ceiling = max(int(shared.group("senior")), int(shared.group("staff")))
+            if ceiling <= 50:
+                kind = "preferred" if section == "preferred" or PREFERENCE.search(line) else "required_or_stated"
+                evidence.append({"minimum_years": float(floor), "maximum_years": None,
+                                 "kind": kind, "evidence": line.strip()[:240]})
                 continue
         for match in YEARS.finditer(line):
             before = line[max(0, match.start()-75):match.start()]
@@ -240,8 +284,15 @@ def extract_experience(description: str) -> list[dict]:
 
 def ambiguous_experience(description: str) -> bool:
     """Do not collapse distinct advertised levels or alternative paths."""
-    levels = {m.group(1).lower() for m in LEVEL_LABEL.finditer(description)}
-    if len(levels) > 1:
+    description = _normalize_requirement_text(description)
+    # The compact senior/staff expression has one shared experience floor.
+    # If there are other advertised levels, do not assume that floor applies
+    # to every path.
+    shared_count = len(list(SHARED_LEVEL_REQUIREMENT.finditer(description)))
+    other_text = SHARED_LEVEL_REQUIREMENT.sub("", description)
+    levels = {m.group(1).lower() for pattern in (LEVEL_LABEL, PAREN_LEVEL_LABEL)
+              for m in pattern.finditer(other_text)}
+    if len(levels) > 1 or (shared_count and levels) or shared_count > 1:
         return True
     for line in description.splitlines():
         matches = list(YEARS.finditer(line))
@@ -295,11 +346,11 @@ def assess(post: Posting, profile: MatchProfile) -> dict:
         reasons.append("Preferred location or remote-country eligibility not established")
     if role_minimum is not None and role_minimum > profile.experience_years + profile.stretch_years:
         hard_mismatch = True
-        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) exceeds your configured total experience range")
+        reasons.append(f"Stated role-specific minimum ({role_minimum:g} years) exceeds your configured total experience range")
     elif role_minimum is not None and role_minimum > profile.experience_years:
-        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) is a stretch")
+        reasons.append(f"Stated role-specific minimum ({role_minimum:g} years) is a stretch")
     elif role_minimum is not None:
-        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) needs role-specific verification")
+        reasons.append(f"Stated role-specific minimum ({role_minimum:g} years) needs role-specific verification")
     if ambiguous:
         reasons.append("Multiple qualification levels or alternative experience paths require manual review")
     elif exp == "mismatch":
