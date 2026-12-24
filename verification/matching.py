@@ -68,14 +68,23 @@ TARGET = re.compile(r"\b(?:software\s+(?:development\s+)?(?:engineer|developer)|
                     r"(?:software\s+)?(?:engineer|developer)|java\s+(?:software\s+)?(?:engineer|developer)|"
                     r"sde(?:\s*[-–]?\s*[12i]{1,2})?|application developer)\b", re.I)
 FULLSTACK = re.compile(r"\bfull[ -]?stack\b", re.I)
+BACKEND_PRODUCT = re.compile(r"\bproduct\s+engineer\s*[,–—:-]?\s*back[ -]?end\b", re.I)
+APPLICATION_ENGINEER = re.compile(r"\bapplication\s+engineer\b", re.I)
+SPECIALIZED = re.compile(r"\b(?:firmware|embedded|functional safety)\b", re.I)
 
-def role_fit(title: str) -> str:
+def role_fit(title: str, description: str = "") -> str:
     if not title.strip():
         return "unknown"
     if SENIOR.search(title) or OTHER_ROLE.search(title):
         return "mismatch"
-    if FULLSTACK.search(title):
+    if FULLSTACK.search(title) or SPECIALIZED.search(title):
         return "unknown"
+    if BACKEND_PRODUCT.search(title):
+        return "match"
+    if APPLICATION_ENGINEER.search(title):
+        # A generic application engineer may be support, implementation or
+        # development. Require explicit backend development evidence.
+        return "match" if re.search(r"\b(?:software development|backend development|backend engineering)\b", description, re.I) and re.search(r"\bback[ -]?end\b", description, re.I) else "unknown"
     return "match" if TARGET.search(title) else "unknown"
 
 
@@ -149,14 +158,19 @@ GENERAL_EXPERIENCE = re.compile(r"\b(?:software|backend|back-end|full-stack|full
                                 r"|\b(?:professional|industry|relevant|work|commercial|overall)\s+(?:coding\s+)?experience\b"
                                 r"|\bexperience\s+(?:in|as)\s+(?:a\s+)?(?:software|backend|back-end|full-stack|full stack|the position offered)\b",
                                 re.I)
+ROLE_SPECIFIC_EXPERIENCE = re.compile(
+    r"experience\s+(?:in|with)\s+(?:java|python|c\+\+|c#|golang|go|javascript|typescript|ruby|rust|kotlin|scala|swift|php|\.net)\s+(?:application\s+|software\s+)?(?:development|engineering|programming)\b", re.I)
+ON_JOB_EXPERIENCE = re.compile(r"(?:on[ -]the[ -]job\s+experience|experience\s+(?:in\s+)?(?:the\s+)?(?:shipping|building|developing|delivering)\s+(?:enterprise\s+)?software)\b", re.I)
+LEVEL_LABEL = re.compile(r"\b(junior|entry[ -]level|mid[ -]level|senior|staff|principal|lead)\s*:", re.I)
 PREFERENCE = re.compile(r"\b(?:preferred|preferably|recommended|nice to have|bonus|desirable|a plus|ideally)\b", re.I)
 
 
 def extract_experience(description: str) -> list[dict]:
-    """Extract only plausible overall software experience evidence.
+    """Extract general and explicitly role-specific experience evidence.
 
-    Numbers describing a specific technology, a company history, benefits or
-    preferred experience are not treated as required total years.
+    A programming-language development requirement is reported separately;
+    unrelated tool usage, company history and optional qualifications do not
+    become an overall required minimum.
     """
     evidence: list[dict] = []
     section = ""
@@ -184,7 +198,9 @@ def extract_experience(description: str) -> list[dict]:
             general = GENERAL_EXPERIENCE.match(after_experience)
             generic = re.match(r"experience(?:\s*[,]|\s*$)", after_experience, re.I)
             explicit_position = re.match(r"(?:of\s+)?experience\s+in\s+the\s+position\s+offered", after_experience, re.I)
-            if not (explicit_prefix or general or generic or explicit_position):
+            role_specific = ROLE_SPECIFIC_EXPERIENCE.match(after_experience)
+            on_job = ON_JOB_EXPERIENCE.match(after_experience)
+            if not (explicit_prefix or general or generic or explicit_position or role_specific or on_job):
                 continue
             if re.search(r"\b(?:our company|we have|founded|our team has|company has|founders? have)\b", before, re.I):
                 continue
@@ -192,13 +208,31 @@ def extract_experience(description: str) -> list[dict]:
             maximum = float(match.group("maximum")) if match.group("maximum") else None
             if minimum > 50 or (maximum is not None and (maximum < minimum or maximum > 50)):
                 continue
-            preferred = section == "preferred" or bool(PREFERENCE.search(context))
+            # Bound optional language to the numeric requirement itself. A
+            # later ", ideally with Java" describes a skill preference, not
+            # an optional overall years requirement.
+            prefix_clause = re.split(r"[,;.!?](?:\s|$)", before)[-1]
+            suffix_clause = re.split(r"[,;.!?](?:\s|$)", after_experience, maxsplit=1)[0]
+            preferred = section == "preferred" or bool(PREFERENCE.search(prefix_clause) or PREFERENCE.search(suffix_clause))
+            kind = "preferred" if preferred else "role_specific" if role_specific else "required_or_stated"
             rec = {"minimum_years": minimum, "maximum_years": maximum,
-                   "kind": "preferred" if preferred else "required_or_stated",
-                   "evidence": context[:240]}
+                   "kind": kind, "evidence": context[:240]}
             if rec not in evidence:
                 evidence.append(rec)
     return evidence[:20]
+
+
+def ambiguous_experience(description: str) -> bool:
+    """Do not collapse distinct advertised levels or alternative paths."""
+    levels = {m.group(1).lower() for m in LEVEL_LABEL.finditer(description)}
+    if len(levels) > 1:
+        return True
+    for line in description.splitlines():
+        matches = list(YEARS.finditer(line))
+        if len(matches) > 1 and any(re.search(r"\bor\b", line[a.end():b.start()], re.I)
+                                    for a, b in zip(matches, matches[1:])):
+            return True
+    return False
 
 
 def skill_hits(description: str, preferred: tuple[str, ...]) -> list[str]:
@@ -214,11 +248,14 @@ def skill_hits(description: str, preferred: tuple[str, ...]) -> list[str]:
 
 
 def assess(post: Posting, profile: MatchProfile) -> dict:
-    role = role_fit(post.title)
+    role = role_fit(post.title, post.description)
     location = location_fit(post, profile)
     evidence = extract_experience(post.description)
     mins = [e["minimum_years"] for e in evidence if e["kind"] == "required_or_stated"]
-    minimum = max(mins) if mins else None
+    role_mins = [e["minimum_years"] for e in evidence if e["kind"] == "role_specific"]
+    ambiguous = ambiguous_experience(post.description)
+    minimum = max(mins) if mins and not ambiguous else None
+    role_minimum = max(role_mins) if role_mins and not ambiguous else None
     if minimum is None:
         exp = "unknown"
     elif minimum <= profile.experience_years:
@@ -240,7 +277,16 @@ def assess(post: Posting, profile: MatchProfile) -> dict:
         reasons.append("Published location is outside the selected locations")
     elif location != "match":
         reasons.append("Preferred location or remote-country eligibility not established")
-    if exp == "mismatch":
+    if role_minimum is not None and role_minimum > profile.experience_years + profile.stretch_years:
+        hard_mismatch = True
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) exceeds your configured total experience range")
+    elif role_minimum is not None and role_minimum > profile.experience_years:
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) is a stretch")
+    elif role_minimum is not None:
+        reasons.append(f"Stated programming-development minimum ({role_minimum:g} years) needs role-specific verification")
+    if ambiguous:
+        reasons.append("Multiple qualification levels or alternative experience paths require manual review")
+    elif exp == "mismatch":
         hard_mismatch = True
         reasons.append(f"Stated overall minimum experience ({minimum:g} years) exceeds your configured range")
     elif exp == "stretch":
@@ -263,6 +309,12 @@ def assess(post: Posting, profile: MatchProfile) -> dict:
     else:
         decision = "recommended"
         reasons.append("Title, published location, extracted experience and preferred skills match configured rules")
+    review_category = None
+    if decision == "review":
+        review_category = "stretch_only" if exp == "stretch" and len(reasons) == 1 else (
+            "stretch_and_uncertain" if exp == "stretch" or (role_minimum is not None and role_minimum > profile.experience_years)
+            else "uncertain")
     return {"decision": decision, "reasons": reasons, "role_fit": role,
             "location_fit": location, "experience_fit": exp, "minimum_experience_years": minimum,
-            "experience_evidence": evidence, "matched_skills": hits}
+            "minimum_role_experience_years": role_minimum, "experience_ambiguous": ambiguous,
+            "experience_evidence": evidence, "matched_skills": hits, "review_category": review_category}
