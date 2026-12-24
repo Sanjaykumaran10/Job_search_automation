@@ -163,6 +163,14 @@ ROLE_SPECIFIC_EXPERIENCE = re.compile(
 ON_JOB_EXPERIENCE = re.compile(r"(?:on[ -]the[ -]job\s+experience|experience\s+(?:in\s+)?(?:the\s+)?(?:shipping|building|developing|delivering)\s+(?:enterprise\s+)?software)\b", re.I)
 LEVEL_LABEL = re.compile(r"\b(junior|entry[ -]level|mid[ -]level|senior|staff|principal|lead)\s*:", re.I)
 PREFERENCE = re.compile(r"\b(?:preferred|preferably|recommended|nice to have|bonus|desirable|a plus|ideally)\b", re.I)
+ROLE_SECTION = re.compile(
+    r"(?:job description|job summary|job overview|job details|about (?:the|this) (?:role|job|position)|"
+    r"(?:role|position) (?:overview|summary|description|details)|your role|the role|"
+    r"(?:key |job )?responsibilities|what you(?:'ll|’ll| will) do|what (?:you|we) bring|"
+    r"what we(?:'re|’re| are) looking for|the opportunity)", re.I)
+HIRING_INTRO = re.compile(
+    r"^\s*(?:we(?:'re|’re| are) (?:looking for|seeking|hiring)|"
+    r"we (?:seek|are recruiting)|the ideal candidate (?:has|will have|should have))\b", re.I)
 
 
 def extract_experience(description: str) -> list[dict]:
@@ -181,10 +189,18 @@ def extract_experience(description: str) -> list[dict]:
                 section = "preferred"
             elif re.fullmatch(r"(?:requirements|qualifications|required|minimum|what you.ll need|who you are|what we require)(?:\s+\w+){0,5}", low):
                 section = "required"
+            elif ROLE_SECTION.fullmatch(low):
+                section = "required"
             elif re.fullmatch(r"(?:about us|about the company|benefits|perks|what we offer)(?:\s+\w+){0,5}", low):
                 section = "other"
         if section == "other":
-            continue
+            # Some ATS descriptions concatenate company marketing and the job
+            # overview without a heading. A clear hiring introduction can
+            # start a new job section; company history itself remains ignored.
+            if HIRING_INTRO.match(line) and re.search(r"\b(?:software|backend|engineer|developer|candidate)\b", line[:160], re.I):
+                section = "required"
+            else:
+                continue
         for match in YEARS.finditer(line):
             before = line[max(0, match.start()-75):match.start()]
             after = line[match.end():match.end()+100]
