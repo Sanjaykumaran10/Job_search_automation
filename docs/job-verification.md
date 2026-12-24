@@ -105,9 +105,15 @@ and full-stack roles need explicit backend development evidence. For the backend
 software engineering target, specialized testing, MLOps, firmware, safety,
 iOS, Salesforce, Shopify, and content development titles are screened as
 non-target roles, even if preferred keywords appear in the description.
-An explicit foreign remote country in a title can establish a mismatch;
-conflicting official location fields remain uncertain. If overall experience is
-unclear or within the stretch range, the job needs review. Skill matches are words mentioned in the description, not a resume match
+Remote verification recognizes explicit eligible countries and worldwide
+location labels, including more common foreign-country restrictions. Generic
+remote and broad APAC labels do not establish eligibility from India. Explicit
+foreign-country and foreign-region restrictions are filtered; contradictory
+official location fields or mandatory residence requirements remain uncertain.
+An explicit required residence clause in an official description can establish
+country eligibility for an otherwise remote job. The rules are conservative,
+not an exhaustive world geography or work-authorization check. If overall
+experience is unclear or within the stretch range, the job needs review. Skill matches are words mentioned in the description, not a resume match
 or proof of meeting every requirement. Missing or ambiguous location and past
 application deadlines are handled conservatively. The default profile is
 illustrative, not a full user resume. Salary, visa/work authorization, notice
