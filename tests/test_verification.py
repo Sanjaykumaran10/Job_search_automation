@@ -260,7 +260,7 @@ class MatchingTests(unittest.TestCase):
             self.assertTrue(r["experience_ambiguous"])
             self.assertIsNone(r["minimum_experience_years"])
             self.assertEqual(r["decision"], "review")
-        self.assertEqual(role_fit("Device Software Engineer (Functional Safety)"), "unknown")
+        self.assertEqual(role_fit("Device Software Engineer (Functional Safety)"), "mismatch")
 
     def test_contextual_backend_titles(self):
         self.assertEqual(role_fit("Product Engineer, Backend"), "match")
@@ -268,6 +268,73 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(role_fit("Application Engineer"), "unknown")
         self.assertEqual(role_fit("Application Engineer", "Software development on backend services"), "match")
         self.assertEqual(role_fit("Application Engineer", "Customer support and configuration"), "unknown")
+        self.assertEqual(role_fit("Software Engineer - Full Stack", "Develop backend services and React interfaces"), "match")
+        self.assertEqual(role_fit("Software Engineer - Full Stack", "Build UI components with React"), "unknown")
+
+    def test_specialized_titles_filtered_before_skill_matching(self):
+        for title in ("AI ML Ops Software Engineer", "Software Development Engineer in Test II",
+                      "SDET II", "Content Developer", "Salesforce Developer", "Shopify Developer",
+                      "Device Software Engineer (Firmware)", "Software Engineer - Mobile iOS"):
+            with self.subTest(title=title):
+                self.assertEqual(role_fit(title), "mismatch")
+                self.assertEqual(assess(Posting(title, locations=["Toronto"], description=JD),
+                                        self.profile)["decision"], "filtered")
+
+    def test_occupational_experience_variants(self):
+        samples = [
+            ("Minimum experience of 4-6 Years required in AI ML Ops", 4, 6, "role_specific"),
+            ("3 to 5 years of experience in the software industry", 3, 5, "required_or_stated"),
+            ("3–5 years of experience in data engineering", 3, 5, "role_specific"),
+            ("3â€“5 years of experience in data engineering", 3, 5, "role_specific"),
+            ("8+ years in a Salesforce Developer role", 8, None, "role_specific"),
+            ("3-4 years Experience with Java Full Stack", 3, 4, "role_specific"),
+            ("You have 3 to 7 years of experience working in Java with solid full-stack experience.", 3, 7, "role_specific"),
+            ("4+ years of mobile engineering experience", 4, None, "role_specific"),
+            ("3+ years of professional experience in at least one backend language", 3, None, "role_specific"),
+            ("3+ years of hands-on Shopify development experience", 3, None, "role_specific"),
+        ]
+        for line, low, high, kind in samples:
+            with self.subTest(line=line):
+                evidence = extract_experience(line)[0]
+                self.assertEqual((evidence["minimum_years"], evidence["maximum_years"], evidence["kind"]),
+                                 (low, high, kind))
+                self.assertEqual(assess(Posting("Software Engineer", locations=["Toronto"],
+                                                description=line + "\nJava"), self.profile)["decision"], "filtered")
+        self.assertFalse(extract_experience("3 years of experience with AWS or Databricks."))
+        self.assertFalse(extract_experience("For over 20 years our company has delivered software."))
+        self.assertEqual(extract_experience("Preferred Qualifications\n3–5 years of experience in data engineering")[0]["kind"],
+                         "preferred")
+
+    def test_shared_senior_staff_floor_and_other_levels(self):
+        line = "5+ years (Senior) / 10+ years (Staff) of backend engineering experience"
+        post = Posting("Backend Engineer", locations=["Toronto"], description=line + "\nJava")
+        result = assess(post, self.profile)
+        self.assertEqual(result["minimum_experience_years"], 5)
+        self.assertEqual(result["decision"], "filtered")
+        self.assertIn(line, result["experience_evidence"][0]["evidence"])
+        post.description += "\nJunior: 1 year of software development experience"
+        result = assess(post, self.profile)
+        self.assertTrue(result["experience_ambiguous"])
+        self.assertEqual(result["decision"], "review")
+        self.assertEqual(extract_experience("Preferred Qualifications\n" + line)[0]["kind"], "preferred")
+
+    def test_explicit_remote_country_in_title(self):
+        profile = MatchProfile(1.7, .5, ("Bengaluru", "Bangalore"), "IN", True, ("Java",), ())
+        title = "Software Engineer (Remote Eligible in Bulgaria)"
+        self.assertEqual(location_fit(Posting(title, locations=["Remote"]), profile), "mismatch")
+        self.assertEqual(location_fit(Posting(title, locations=["Bengaluru"]), profile), "unknown")
+        self.assertEqual(location_fit(Posting("Software Engineer - Remote", locations=["Remote"]), profile), "unknown")
+        self.assertEqual(location_fit(Posting("Backend Engineer (Bulgaria platform)", locations=["Bengaluru"]), profile), "match")
+
+    def test_india_profile_stretch_and_missing_experience(self):
+        profile = MatchProfile(1.7, .5, ("Bengaluru", "Bangalore"), "IN", True, ("Java", "Python"), ())
+        for desc, decision, category in [
+            ("2+ years of relevant work experience\nJava, Python", "review", "stretch_only"),
+            ("Deep experience in identity protocols and Golang", "review", "uncertain"),
+            ("3 years of experience in data engineering\nPython", "filtered", None),
+        ]:
+            result = assess(Posting("Software Engineer", locations=["Bengaluru"], description=desc), profile)
+            self.assertEqual((result["decision"], result["review_category"]), (decision, category))
 
     def test_review_categories(self):
         r = assess(Posting("Product Engineer, Backend", locations=["Toronto"],
