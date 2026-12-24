@@ -14,7 +14,8 @@ import subprocess
 import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
-from discovery.company_monitor import DEFAULT_REGISTRY, choose_boards, load_registry
+from discovery.company_monitor import (DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAULT_DAILY_BOARD_REQUESTS,
+                                       choose_boards, load_registry)
 from discovery.providers import PROVIDERS, TAVILY_COUNTRIES
 from persistence.importer import read_report, database_options, database_args, validate_database
 from verification.matching import MatchProfile
@@ -177,9 +178,9 @@ def plan(opts, profile: Profile, root: Path, offset: int, match_profile=None, re
         "reports_directory": str(root),
     }
     if registry is not None:
-        selected, _, eligible = choose_boards(registry, 0, 30, match_profile)
+        selected, _, eligible = choose_boards(registry, 0, MAX_DAILY_BOARDS, match_profile)
         if len(selected) != eligible:
-            raise ValueError("Daily company monitoring supports at most 30 eligible boards; split the registry before running")
+            raise ValueError(f"Daily company monitoring supports at most {MAX_DAILY_BOARDS} eligible boards; split the registry before running")
         result["company_monitor"] = {
             "registry_companies": len(registry), "eligible_boards": eligible,
             "connector_pending": sum(c.status == "connector_pending" for c in registry),
@@ -386,7 +387,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--max-requests", type=int, default=25)
     parser.add_argument("--company-monitor", action="store_true", help="also scan all configured company boards before web search")
     parser.add_argument("--company-registry", type=Path, default=DEFAULT_REGISTRY)
-    parser.add_argument("--company-max-requests", type=int, default=40)
+    parser.add_argument("--company-max-requests", type=int, default=DEFAULT_DAILY_BOARD_REQUESTS)
     parser.add_argument("--company-max-candidates", type=int, default=60)
     database_options(parser)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
