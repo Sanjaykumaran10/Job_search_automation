@@ -19,8 +19,13 @@ CROSS JOIN LATERAL jsonb_to_recordset(p.data->'jobs') AS r(
     decision text, review_category text, details jsonb
 );
 
--- Serialize imports within the new schema, without locking legacy tables.
-LOCK TABLE job_intel.import_batches IN SHARE ROW EXCLUSIVE MODE;
+-- Cooperating importers serialize with a transaction-scoped advisory lock.
+-- This avoids granting an unattended role update/delete rights on history.
+DO $lock$
+BEGIN
+    PERFORM pg_advisory_xact_lock(1936028781, 1);
+END;
+$lock$;
 CREATE TEMP TABLE ji_new_batch (batch_id text PRIMARY KEY) ON COMMIT DROP;
 WITH inserted AS (
     INSERT INTO job_intel.import_batches (batch_id, mode, checked_at, assessed_at, counts)
