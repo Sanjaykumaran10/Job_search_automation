@@ -12,15 +12,20 @@ from html import unescape
 from html.parser import HTMLParser
 import json
 import re
+import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from discovery.engine import BOARD, UUID
+from discovery.engine import BOARD, UUID, TENANT, WORKABLE_ID, SMART_ID, SearchQuery, parse_candidate
 
 MAX_RESPONSE_BYTES = 15_000_000
 MAX_DESCRIPTION = 50_000
-SUPPORTED = {"greenhouse", "lever", "lever_eu", "ashby"}
+SUPPORTED = {"greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "pinpoint", "workable"}
+CACHED_BOARD_PROVIDERS = {"ashby", "pinpoint", "workable"}
+PAGINATED_PROVIDERS = {"lever", "lever_eu", "smartrecruiters"}
+MAX_REQUESTS = 200
+MAX_CANDIDATES = 200
 
 
 class FetchError(Exception):
@@ -127,7 +132,11 @@ def _valid_identity(provider: str, board: str, job_id: str) -> bool:
         return False
     if not isinstance(board, str) or len(board) > 150 or board in {".", ".."} or not re.fullmatch(BOARD, board):
         return False
-    pattern = r"[0-9]{1,30}" if provider == "greenhouse" else UUID
+    if provider in {"pinpoint", "workable"} and not re.fullmatch(TENANT, board):
+        return False
+    if provider in {"pinpoint", "workable", "smartrecruiters"} and board != board.lower():
+        return False
+    pattern = SMART_ID if provider in {"greenhouse", "smartrecruiters"} else WORKABLE_ID if provider == "workable" else UUID
     return isinstance(job_id, str) and re.fullmatch(pattern, job_id) is not None
 
 
@@ -249,23 +258,136 @@ def _ashby(data: dict, board: str, job_id: str) -> Verification:
         return Verification("error", "Ashby board contained unidentified entries; absence is inconclusive")
     return Verification("not_found", "Exact posting is absent from the current Ashby public board")
 
+def _new_posting(provider: str, board: str, entry: dict) -> tuple[str, Posting] | None:
+    """Normalize official public API metadata; URL identities remain strict.
+
+    Used for listing hints and independently fetched verification details.
+    Descriptions may be absent in SmartRecruiters list responses.
+    """
+    if not isinstance(entry, dict):
+        return None
+    locations, countries = [], []
+    company_name = workplace = employment = published = deadline = None
+    descriptions = []
+    if provider == "smartrecruiters":
+        company, location = obj(entry.get("company")), obj(entry.get("location"))
+        if str(company.get("identifier", "")).casefold() != board.casefold():
+            return None
+        job_id = entry.get("id")
+        if not isinstance(job_id, str) or not _valid_identity(provider, board, job_id):
+            return None
+        title = entry.get("name")
+        url = f"https://jobs.smartrecruiters.com/{board}/{job_id}"
+        locations = strings(location.get("city"), location.get("region"))
+        countries = strings(location.get("country"))
+        company_name = _optional(company.get("name"))
+        workplace = "remote" if location.get("remote") is True else None
+        employment = _optional(obj(entry.get("typeOfEmployment")).get("label"))
+        published = _optional(entry.get("releasedDate"))
+        sections = obj(obj(entry.get("jobAd")).get("sections"))
+        descriptions = [obj(sections.get(k)).get("text") for k in ("jobDescription", "qualifications", "additionalInformation")]
+    elif provider == "pinpoint":
+        title, url = entry.get("title"), entry.get("url")
+        locations = strings(obj(entry.get("location")).get("name"))
+        workplace = _optional(entry.get("workplace_type"))
+        employment = _optional(entry.get("employment_type_text")) or _optional(entry.get("employment_type"))
+        deadline = _optional(entry.get("deadline_at"))
+        descriptions = [entry.get(k) for k in ("description", "key_responsibilities", "skills_knowledge_expertise")]
+    elif provider == "workable":
+        if not isinstance(entry.get("shortcode"), str):
+            return None
+        job_id = entry["shortcode"].upper()
+        if not _valid_identity(provider, board, job_id):
+            return None
+        title = entry.get("title")
+        url = f"https://apply.workable.com/{board}/j/{job_id}"
+        locations = strings(entry.get("city"), entry.get("state"))
+        countries = strings(entry.get("country"))
+        address = obj(entry.get("location"))
+        locations = strings(locations, address.get("city"), address.get("region"), address.get("location_str"))
+        countries = strings(countries, address.get("country"), address.get("country_code"))
+        if isinstance(entry.get("locations"), list):
+            for address in entry["locations"]:
+                address = obj(address)
+                locations = strings(locations, address.get("city"), address.get("region"))
+                countries = strings(countries, address.get("country_name"), address.get("country_code"))
+        workplace = _optional(entry.get("workplace_type"))
+        if workplace is None and entry.get("telecommuting") is True:
+            workplace = "remote"
+        employment = _optional(entry.get("employment_type"))
+        published = _optional(entry.get("published_on"))
+        descriptions = [entry.get("description")]
+    else:
+        return None
+    candidate = parse_candidate({"url": url, "title": title}, SearchQuery("", "", "web", "official public API"))
+    if not candidate or candidate.provider != provider or candidate.board != board:
+        return None
+    description = "\n".join(p for value in descriptions if (p := plain(value, markup=True)))[:MAX_DESCRIPTION]
+    return candidate.source_url, Posting(title=candidate.title_hint, company_name=company_name,
+        locations=locations, countries=countries, workplace_type=workplace, employment_type=employment,
+        description=description, published_at=published, application_deadline=deadline,
+        application_url=candidate.source_url)
+
+
+def _new_board_entries(provider: str, payload: dict) -> list:
+    entries = payload.get("data" if provider == "pinpoint" else "jobs")
+    if not isinstance(entries, list):
+        raise FetchError("Public board response lacked an expected posting list")
+    return entries
+
+
+def _new_exact(provider: str, board: str, job_id: str, data: dict, now: datetime) -> Verification:
+    entries = [data] if provider == "smartrecruiters" else _new_board_entries(provider, data)
+    incomplete = False
+    found = []
+    for entry in entries:
+        normalized = _new_posting(provider, board, entry)
+        if not normalized:
+            incomplete = True
+            continue
+        url, post = normalized
+        candidate = parse_candidate({"url": url, "title": post.title}, SearchQuery("", "", "web", "exact"))
+        if candidate.external_job_id == job_id:
+            found.append(post)
+    if len(found) != 1:
+        if not found and not incomplete and provider != "smartrecruiters":
+            # The public feed contains all published posts for this board.
+            # If an entry could not be identified, absence is inconclusive.
+            return Verification("not_found", "Exact posting absent from current public board")
+        return Verification("error", "Expected unique official posting identity not established")
+    post = found[0]
+    if _deadline_passed(post.application_deadline, now):
+        return Verification("deadline_passed", "Official application deadline has passed", post)
+    if not post.description:
+        return Verification("error", "Exact posting lacked a readable official description")
+    return Verification("published", "Exact posting returned by the documented public posting API", post)
+
 
 class ATSClient:
     def __init__(self, max_requests: int = 25, *, opener=None, now: datetime | None = None):
-        if type(max_requests) is not int or not 1 <= max_requests <= 100:
-            raise ValueError("max_requests must be an integer from 1 to 100")
+        if type(max_requests) is not int or not 1 <= max_requests <= MAX_REQUESTS:
+            raise ValueError(f"max_requests must be an integer from 1 to {MAX_REQUESTS}")
         self.max_requests = max_requests
         self.requests = 0
         self.opener = opener or build_opener(_NoRedirect())
         self.now = now or datetime.now(timezone.utc)
         self.ashby_cache: dict[str, dict | FetchError] = {}
         self.rate_limited: set[str] = set()
+        self.new_board_cache: dict[tuple[str, str], dict | FetchError] = {}
+        self.last_request: dict[str, float] = {}
+        self.sr_country_mode: dict[tuple[str, str], bool] = {}
+        self.pace = opener is None
 
     def _get(self, provider: str, url: str, *, allow_list: bool = False) -> dict | list:
         if provider in self.rate_limited:
             raise FetchError("ATS rate limit reached earlier in this run", status=429)
         if self.requests >= self.max_requests:
             raise FetchError("ATS request budget exhausted")
+        if self.pace and provider in {"smartrecruiters", "pinpoint", "workable"}:
+            delay = 2.0 if provider == "workable" else 1.0
+            if provider in self.last_request:
+                time.sleep(max(0, delay - (time.monotonic() - self.last_request[provider])))
+            self.last_request[provider] = time.monotonic()
         self.requests += 1
         request = Request(url, headers={"Accept": "application/json", "User-Agent": "JobSearch-Discovery/2.0"})
         try:
@@ -277,6 +399,17 @@ class ATSClient:
         except HTTPError as exc:
             if exc.code == 429:
                 self.rate_limited.add(provider)
+            # Workable's documented public URL redirects to its widget feed.
+            # Only permit the exact same account, HTTPS, identical query, and
+            # one fixed public destination. Never follow a response URL freely.
+            if provider == "workable" and exc.code in (301, 302, 303, 307, 308):
+                source = urlsplit(url)
+                match = re.fullmatch(fr"/api/accounts/({TENANT})", source.path)
+                if (source.netloc == "www.workable.com" and source.query == "details=true"
+                        and match and exc.headers):
+                    expected = f"https://apply.workable.com/api/v1/widget/accounts/{match.group(1)}?details=true"
+                    if urljoin(url, exc.headers.get("Location", "")) == expected:
+                        return self._get(provider, expected)
             raise FetchError(f"ATS HTTP {exc.code}", status=exc.code) from None
         except (URLError, OSError, TimeoutError):
             raise FetchError("ATS network or timeout error") from None
@@ -288,7 +421,7 @@ class ATSClient:
             raise FetchError("ATS returned an unexpected response")
         return result
 
-    def fetch_board_page(self, provider: str, board: str, *, offset: int = 0, limit: int = 100) -> tuple[list, bool]:
+    def fetch_board_page(self, provider: str, board: str, *, offset: int = 0, limit: int = 100, country: str | None = None) -> tuple[list, bool]:
         """List published board entries; bool indicates possible next page.
 
         All destinations are fixed public ATS APIs. The list is discovery
@@ -305,6 +438,36 @@ class ATSClient:
             if not isinstance(payload, list):
                 raise FetchError("Lever board response lacked the expected list")
             return payload, len(payload) >= limit
+        if provider == "smartrecruiters":
+            if country is not None and not re.fullmatch(r"[A-Z]{2}", country):
+                raise ValueError("Invalid country filter")
+            # Use the lowercase country code. If the first filtered page
+            # is empty or does not honor the country, cross-check unfiltered
+            # and keep the same pagination mode for later pages.
+            mode_key = (board.casefold(), country or "")
+            filtered = country is not None and self.sr_country_mode.get(mode_key, True)
+            base = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit={limit}&offset={offset}"
+            data = self._get(provider, base + (f"&country={country.lower()}" if filtered else ""))
+            if filtered and offset == 0:
+                items = data.get("content")
+                if isinstance(items, list) and (not items or any(
+                        str(obj(obj(item).get("location")).get("country", "")).upper() != country for item in items)):
+                    self.sr_country_mode[mode_key] = False
+                    data = self._get(provider, base)
+                else:
+                    self.sr_country_mode[mode_key] = True
+            entries, total = data.get("content"), data.get("totalFound")
+            if (not isinstance(entries, list) or type(total) is not int or total < 0 or len(entries) > limit
+                    or (entries and offset + len(entries) > total)):
+                raise FetchError("SmartRecruiters returned invalid pagination metadata")
+            if not entries and total > offset:
+                raise FetchError("SmartRecruiters returned an unexpectedly empty page")
+            return entries, offset + len(entries) < total
+        if provider in {"pinpoint", "workable"}:
+            if offset != 0 or not _valid_identity(provider, board, "A123456789" if provider == "workable" else "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"):
+                raise ValueError("Invalid public board page")
+            payload = self._read_new_board(provider, board)
+            return _new_board_entries(provider, payload), False
         if offset != 0:
             raise ValueError("This public board endpoint does not support pagination")
         if provider == "greenhouse":
@@ -316,6 +479,15 @@ class ATSClient:
             raise FetchError("ATS board response lacked a jobs list")
         total = obj(payload.get("meta")).get("total")
         return jobs, type(total) is int and total > len(jobs)
+
+    def _read_new_board(self, provider: str, board: str) -> dict:
+        if provider == "pinpoint":
+            url = f"https://{board}.pinpointhq.com/postings.json"
+        elif provider == "workable":
+            url = f"https://www.workable.com/api/accounts/{quote(board, safe='')}?details=true"
+        else:
+            raise ValueError("Unsupported new cached board")
+        return self._get(provider, url)
 
     def verify(self, provider: str, board: str, job_id: str) -> Verification:
         if not _valid_identity(provider, board, job_id):
@@ -329,6 +501,20 @@ class ATSClient:
                 domain = "api.lever.co" if provider == "lever" else "api.eu.lever.co"
                 data = self._get(provider, f"https://{domain}/v0/postings/{board_path}/{job_path}")
                 return _lever(data, job_id)
+            if provider == "smartrecruiters":
+                data = self._get(provider, f"https://api.smartrecruiters.com/v1/companies/{board_path}/postings/{job_path}")
+                return _new_exact(provider, board, job_id, data, self.now)
+            if provider in {"pinpoint", "workable"}:
+                key = provider, board
+                if key not in self.new_board_cache:
+                    try:
+                        self.new_board_cache[key] = self._read_new_board(provider, board)
+                    except FetchError as exc:
+                        self.new_board_cache[key] = exc
+                cached = self.new_board_cache[key]
+                if isinstance(cached, FetchError):
+                    raise cached
+                return _new_exact(provider, board, job_id, cached, self.now)
             # Ashby has a public board-list endpoint, so reuse it for every
             # discovered candidate on the same board in this run.
             cache_key = board.casefold()
@@ -342,7 +528,7 @@ class ATSClient:
                 raise cached
             return _ashby(cached, board, job_id)
         except FetchError as exc:
-            if exc.status in (404, 410):
+            if exc.status in (404, 410) and provider not in {"pinpoint", "workable"}:
                 return Verification("not_found", str(exc) + "; public posting or board unavailable")
             if str(exc) == "ATS request budget exhausted":
                 return Verification("not_checked", str(exc))

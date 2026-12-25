@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS job_intel.import_batches (
 );
 
 CREATE TABLE IF NOT EXISTS job_intel.ats_jobs (
-    provider text NOT NULL CHECK (provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby')),
+    provider text NOT NULL CHECK (provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'smartrecruiters', 'pinpoint', 'workable')),
     board text NOT NULL,
     external_job_id text NOT NULL,
     first_seen_at timestamptz NOT NULL,

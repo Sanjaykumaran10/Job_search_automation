@@ -50,10 +50,10 @@ py -m automation.runner --company-monitor --max-queries 3 --max-requests 90 --no
 
 Remove `--dry-run` for a real, read-only pilot (no database import or Telegram).
 The runner scans every configured, non-excluded official ATS board first
-(up to 50; larger registries require a separate rotation design). The default
-registry currently has 50 configured boards and 5 pending connectors.
-The company scanner uses up to 80 public board requests and retains up to
-60 candidates, adjustable with `--company-max-requests` and
+(up to 100; larger registries require a separate rotation design). The default
+registry currently has 79 configured boards and 3 pending connectors.
+The company scanner defaults to 140 public board requests and 60 candidates,
+adjustable with `--company-max-requests` and
 `--company-max-candidates`. It consumes no Tavily credits. The separate web
 search still follows the configured provider, profile and query offset.
 The 90-request verification budget in this example covers up to 60 company
@@ -67,8 +67,9 @@ still proceeds if the other source fails; the overall run is partial and exits
 2. If neither source produces usable work, or a report is inconsistent, the
 run fails. A truncated company candidate list is also marked partial.
 Missing or unvisited listings are never interpreted as closed jobs. A pending
-connector is not scanned. This mode does not change the database schema,
-source profiles, or search rotation checkpoint format.
+connector is not scanned. Existing deployments must apply the additive
+`database/job_intel_v2_providers.sql` migration before importing new provider
+records. Source profiles and the search rotation checkpoint format are unchanged.
 
 Additional private reports: `company-discovery.json` and
 `company-registry.json` (the registry snapshot). The summary and digest expose
@@ -95,9 +96,9 @@ rotation fingerprint. Search hints do not establish remote eligibility:
 official posting locations and explicit residence requirements decide it.
 
 Daily remote-enabled cloud runs can use six basic Tavily queries and up to
-100 verification requests. The expanded 80 board-list request budget
-accommodates the 50 boards and bounded Lever pagination; the 60 company
-candidate cap remains unchanged. A very large combined candidate batch can
+200 verification requests. The expanded 140 board-list request budget
+covers all 79 initial board pages, bounded pagination and approved Workable
+redirects; the cloud company candidate cap is 140. A very large combined candidate batch can
 exhaust the verification budget; the unverified entries are reported as
 not-checked and the run is partial, not silently treated as successful.
 

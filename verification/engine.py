@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 from discovery.engine import SearchQuery, parse_candidate
-from .ats import ATSClient, Posting, SUPPORTED, Verification, safe_https
+from .ats import ATSClient, Posting, SUPPORTED, Verification, safe_https, CACHED_BOARD_PROVIDERS, MAX_REQUESTS
 from .matching import DEFAULT_PROFILE, MatchProfile, assess
 
 
@@ -86,8 +86,8 @@ def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client:
         elif board.casefold() in blocked:
             result = Verification("excluded", "Company/aggregator board excluded by profile")
         elif dry_run:
-            request_keys.add((provider, board.casefold() if provider == "ashby" else board,
-                              None if provider == "ashby" else candidate["external_job_id"]))
+            request_keys.add((provider, board.casefold() if provider in CACHED_BOARD_PROVIDERS else board,
+                              None if provider in CACHED_BOARD_PROVIDERS else candidate["external_job_id"]))
             result = Verification("not_checked", "Dry run; eligible for read-only ATS request")
         else:
             result = client.verify(provider, board, candidate["external_job_id"])
@@ -122,8 +122,9 @@ def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client:
         "jobs": records,
     }
     if dry_run:
-        report["estimated_ats_requests"] = len(request_keys)
-        report["estimated_requests_within_limit"] = min(len(request_keys), client.max_requests)
+        estimated = sum(2 if provider == "workable" else 1 for provider, _, _ in request_keys)
+        report["estimated_ats_requests"] = estimated
+        report["estimated_requests_within_limit"] = min(estimated, client.max_requests)
     return report
 
 
@@ -208,7 +209,7 @@ def main(args: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path, help="one or more saved live discovery JSON reports")
     parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
-    parser.add_argument("--max-requests", type=int, default=25, help="maximum public ATS requests, 1 to 100")
+    parser.add_argument("--max-requests", type=int, default=25, help=f"maximum public ATS requests, 1 to {MAX_REQUESTS}")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="classify input and estimate requests without calling ATS APIs")
     modes.add_argument("--reassess", action="store_true", help="recalculate decisions from one saved verification report without network requests")

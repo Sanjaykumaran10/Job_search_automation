@@ -9,9 +9,11 @@ appropriate connector is implemented and validated.
 
 ## Registry
 
-`discovery/company_registry.json` contains 55 companies: 50 configured
-public board identities and five pending official career sites (Google,
-Amazon, Microsoft, Swiggy, Freshworks). The configured entries were
+`discovery/company_registry.json` contains 82 companies: 79 configured
+public board identities and three pending official career sites (Google,
+Amazon, Microsoft). The 29 newest boards and three new ATS providers are
+described in [expanded ATS](expanded-ats.md). See the
+[manual checklist](manual-career-sites.md) for other employers. The configured entries were
 selected from employer board pages and previously observed job listings.
 The ten added boards (Meesho, CRED, Zeta, InMobi, Glean, Twilio, Cloudflare,
 Hevo Data, SuperApp and Appian) retain their existing order.
@@ -65,19 +67,20 @@ py -m discovery.company_monitor --offset 30 --max-boards 20 --max-requests 40 --
 
 The original 30 configured boards retain their order. The standalone
 offset assumes the verification profile has not excluded a configured board.
-The daily hybrid runner previews all 50 boards with up to
-80 board requests, retaining the existing 60 company-candidate cap.
-The remote-enabled cloud runner retains its 100 verification-request cap.
-Larger registries need a board rotation strategy before daily integration.
+The expanded cloud runner previews all 79 boards with up to 140 board
+requests, up to 140 company candidates, and 200 verification requests.
+First pages are scanned before additional pages. Explicit caps can still
+produce partial coverage; no unseen jobs are marked closed.
 
 ```powershell
 $companyReport = "reports/company-discovery-$(Get-Date -Format yyyyMMdd_HHmmss).json"
 py -m discovery.company_monitor --max-boards 6 --max-requests 12 --max-candidates 30 --output $companyReport
 ```
 
-The scan gets Greenhouse, Lever (including EU), and Ashby public board
-lists. Lever pagination is bounded to two 100-entry pages by default.
-No redirects, retries or paid search requests are made. Provider rate
+The scan uses Greenhouse, Lever (including EU), Ashby, SmartRecruiters,
+Pinpoint and Workable public lists. Lever and SmartRecruiters pagination
+is bounded by the page budget. The only allowed redirect is the documented
+Workable same-account public feed redirect. No retries or paid searches. Provider rate
 limits stop further requests to that provider during the run. Locations
 and role title hints are used to screen obviously irrelevant jobs and
 round-robin the remaining candidates fairly across boards. This is a
@@ -98,7 +101,7 @@ Inspect results before proceeding.
 
 Use `--offset` to choose another batch; the displayed
 planned_next_board_offset is a suggested offset for the next scan. The
-hybrid runner scans all configured boards (up to 50) and combines with
+hybrid runner scans all configured boards (up to 100) and combines with
 web results before verification. More employer connectors and board rotation
 remain future work. The running private cloud workflow stays pinned to a
 reviewed source commit until explicitly upgraded.

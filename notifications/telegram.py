@@ -186,8 +186,13 @@ def job_url(value: object) -> str:
         url = urlsplit(value)
         trusted = {"job-boards.greenhouse.io", "boards.greenhouse.io",
                    "jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"}
-        if url.scheme == "https" and url.hostname in trusted and not url.username and not url.password and url.port in (None,443):
-            return value
+        if url.scheme == "https" and not url.username and not url.password and url.port in (None,443):
+            if url.hostname in trusted:
+                return value
+            from discovery.engine import SearchQuery, parse_candidate
+            parsed = parse_candidate({"url": value, "title": "Verified job"}, SearchQuery("", "", "web", "report"))
+            if parsed and parsed.provider in {"smartrecruiters", "pinpoint", "workable"}:
+                return parsed.source_url
     except ValueError:
         pass
     return ""
