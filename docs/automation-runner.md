@@ -62,7 +62,7 @@ caching can reduce actual requests. Explicit caps apply even when more jobs exis
 
 The two live discovery files pass through a single official verification and
 deduplication stage (company candidates first), a single optional import,
-and a single optional Telegram digest. A validated report with usable results
+and an optional Telegram digest plus a complete shortlist CSV. A validated report with usable results
 still proceeds if the other source fails; the overall run is partial and exits
 2. If neither source produces usable work, or a report is inconsistent, the
 run fails. A truncated company candidate list is also marked partial.
@@ -113,6 +113,10 @@ Each run creates a unique directory inside Git-ignored `reports/automation/`:
 - verification.json: complete verification report.
 - run-summary.json: stage statuses, counts, manual-review/recommended shortlist,
   error/notice if applicable, original file paths and timestamps.
+- Job_Search_YYYY-MM-DD.csv: every recommended or review job from the validated
+  current run (UTC run-start date, UTF-8 BOM); attached to Telegram if enabled.
+  A pilot also saves this file without any notification, and no CSV is produced
+  before the verification report has been validated.
 - discovery-profile.json and verification-profile.json: private snapshots of
   the non-secret matching/search settings used in the run.
 
