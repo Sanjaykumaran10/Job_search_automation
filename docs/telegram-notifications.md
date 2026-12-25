@@ -37,19 +37,28 @@ Never paste bot tokens into a chat with another bot or an assistant.
 ## What arrives
 
 Each completed orchestration sends one digest with pipeline status, verified
-published-posting count, recommended and manual-review counts, and up to six
-shortlisted roles with direct supported ATS links when available. Stretch-only
-roles are listed before other review roles, after recommended roles. Even a
-successful run with no shortlist sends a status message. The results describe
-the current run, not necessarily newly discovered jobs or a database-wide
-report. Check job requirements before applying. The attached
+published-posting count, recommended and manual-review counts, lifecycle
+counts, and up to six new or updated shortlisted roles with direct supported
+ATS links when available. If no changes occurred, the message notes that the
+existing jobs remain in the CSV. When history is unavailable, the digest
+labels that fact and falls back to the full shortlist preview. Even a
+successful run with no shortlist sends a status message. Check job
+requirements before applying. The attached
 `Job_Search_YYYY-MM-DD.csv` includes every recommended and manual-review
 job from the same validated report (including zero matches as a header-only
 file). Its date is the UTC run-start date. The columns include company,
 title, location, minimum experience (blank if unknown), matched skills,
-decision, review category, reasons and official application link.
-Recommended results appear first. No new searches or database queries are
-required. CSV cells from employer data are treated as text and the file
+lifecycle tag, decision, review category, reasons and official application link.
+Recommended results appear first, prioritizing changes within each decision.
+Tags use the latest earlier definitive observation of the exact stored ATS
+identity. New means first observed in our history, not necessarily posted
+today; Updated means material posting content changed or it reopened;
+Existing means the current published posting is unchanged. Unknown means
+history was not compared, including pilots. A newly confirmed unavailable
+posting is counted separately as Closed in the lifecycle report and is never
+included in the actionable CSV. Unseen or inconclusive postings are not closed.
+The comparisons run in the same database import transaction, without
+additional Tavily credits or a database schema migration. CSV cells from employer data are treated as text and the file
 is UTF-8 with BOM for Excel. The file is also preserved alongside the
 JSON reports in the private run artifacts.
 
