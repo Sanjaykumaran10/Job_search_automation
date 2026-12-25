@@ -99,6 +99,57 @@ class PilotTests(unittest.TestCase):
         with self.assertRaisesRegex(p.ProbeError, "disallows"):
             client.get(JOB)
 
+    def test_approved_policy_redirect_is_followed_and_enforced(self):
+        client = p.Client(10)
+        target = "https://ibqbjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/robots.txt"
+        with patch.object(client, "_request", side_effect=[
+                p.RedirectError(302, target), "User-agent: *\nDisallow: /en/sites/Honeywell/job/\n"]) as fetch:
+            client.policy()
+        self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                         [p.ROOT + "/robots.txt", target])
+        with self.assertRaisesRegex(p.ProbeError, "disallows"):
+            client.get(JOB)
+
+    def test_unapproved_redirects_never_followed(self):
+        for location in ["https://evil.example/robots.txt", "http://careers.honeywell.com/robots.txt",
+                         p.ROOT + "/login", p.ROOT + "/hcmRestApi/robots.txt",
+                         p.ROOT + "/robots.txt?token=secret", p.ROOT + "/en/sites/Honeywell"]:
+            client = p.Client(10)
+            with patch.object(client, "_request", side_effect=p.RedirectError(302, location)) as fetch:
+                with self.assertRaisesRegex(p.ProbeError, "unapproved robots redirect") as exc:
+                    client.policy()
+            self.assertEqual(fetch.call_count, 1)
+            self.assertNotIn("token=secret", str(exc.exception))
+            self.assertTrue(client.halted)
+
+    def test_redirect_loop_stops(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", side_effect=p.RedirectError(302, "/robots.txt")):
+            with self.assertRaisesRegex(p.ProbeError, "redirect loop"):
+                client.policy()
+
+    def test_redirected_missing_policy_is_not_permission(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", side_effect=[
+                p.RedirectError(302, "/en/sites/Honeywell/robots.txt"), p.ProbeError("HTTP 404")]):
+            with self.assertRaisesRegex(p.ProbeError, "404"):
+                client.policy()
+
+    def test_reject_non_policy_body(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", return_value="Please log in"):
+            with self.assertRaisesRegex(p.ProbeError, "lacks recognizable"):
+                client.policy()
+
+    def test_public_job_redirect_stops(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", return_value="User-agent: *\nDisallow:\n"):
+            client.policy()
+        with patch.object(client, "_request", side_effect=p.RedirectError(302, "/login")):
+            with self.assertRaisesRegex(p.ProbeError, "public page redirect"):
+                client.get(JOB)
+        self.assertTrue(client.halted)
+
 
 if __name__ == "__main__":
     unittest.main()
