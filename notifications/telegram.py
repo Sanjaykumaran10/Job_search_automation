@@ -1,11 +1,16 @@
-"""Send one plain-text job-search digest to a paired private Telegram chat."""
+"""Send a job-search digest and complete CSV to a paired private Telegram chat."""
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
+from pathlib import Path
 import re
+import secrets
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.parse import urlsplit
@@ -15,6 +20,11 @@ CHAT_ENV = "TELEGRAM_CHAT_ID"
 MAX_TEXT_UNITS = 3500
 MAX_RESULTS = 6
 MAX_RESPONSE = 2 * 1024 * 1024
+MAX_CSV_BYTES = 2 * 1024 * 1024
+CSV_COLUMNS = ("Company", "Job title", "Location", "Required experience (years)",
+               "Matched skills", "Recommendation status", "Review category",
+               "Review reasons", "Application link")
+CSV_FILENAME = r"Job_Search_(?:\d{4}-\d{2}-\d{2}|TEST)\.csv"
 
 
 class TelegramError(Exception):
@@ -58,11 +68,16 @@ class TelegramClient:
     def request(self, method: str, payload: dict):
         if method not in ("getUpdates", "sendMessage"):
             raise TelegramError("Unsupported Telegram API operation")
-        outbound = method == "sendMessage"
+        return self._post(method, json.dumps(payload).encode("utf-8"), "application/json")
+
+    def _post(self, method: str, body: bytes, content_type: str):
+        if method not in ("getUpdates", "sendMessage", "sendDocument"):
+            raise TelegramError("Unsupported Telegram API operation")
+        outbound = method in ("sendMessage", "sendDocument")
         # Never log the URL: Telegram embeds the secret token in its path.
         url = "https://api.telegram.org/bot" + self.token + "/" + method
-        req = Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
-                      headers={"Content-Type": "application/json"})
+        req = Request(url, data=body, method="POST",
+                      headers={"Content-Type": content_type})
         try:
             with self.opener.open(req, timeout=20) as response:
                 data = response.read(MAX_RESPONSE + 1)
@@ -118,10 +133,40 @@ class TelegramClient:
         result = self.request("sendMessage", {"chat_id": chat_id, "text": text,
                               "link_preview_options": {"is_disabled": True},
                               "allow_paid_broadcast": False})
+        return self._acknowledgement(result, chat_id)
+
+    @staticmethod
+    def _acknowledgement(result, chat_id: int) -> int:
         if (not isinstance(result, dict) or type(result.get("message_id")) is not int
                 or not isinstance(result.get("chat"), dict) or result["chat"].get("id") != chat_id):
             raise TelegramError("Telegram acknowledgement could not be verified", outcome="delivery_unknown")
         return result["message_id"]
+
+    def send_document(self, chat_id: int, filename: str, data: bytes) -> int:
+        chat_id = private_chat_id(chat_id)
+        if (not isinstance(filename, str) or not re.fullmatch(CSV_FILENAME, filename)
+                or not isinstance(data, bytes) or not 0 < len(data) <= MAX_CSV_BYTES):
+            raise TelegramError("Invalid CSV attachment name or size")
+        # Fixed field names, validated ASCII filename, and a random boundary
+        # keep employer-provided text confined to the file part.
+        boundary = "jobsearch_" + secrets.token_hex(24)
+        while boundary.encode("ascii") in data:
+            boundary = "jobsearch_" + secrets.token_hex(24)
+        marker = ("--" + boundary + "\r\n").encode("ascii")
+        caption = ("TEST ONLY: CSV delivery check. No job search was performed."
+                   if filename == "Job_Search_TEST.csv" else
+                   "Complete shortlist from this run (recommended and review; not necessarily new).")
+        parts = []
+        for name, value in (("chat_id", str(chat_id)), ("allow_paid_broadcast", "false"), ("caption", caption)):
+            parts.append(marker + f'Content-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8"))
+        parts.append(marker + f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+                     'Content-Type: text/csv\r\n\r\n'.encode("ascii") + data + b"\r\n")
+        parts.append(("--" + boundary + "--\r\n").encode("ascii"))
+        result = self._post("sendDocument", b"".join(parts), "multipart/form-data; boundary=" + boundary)
+        message_id = self._acknowledgement(result, chat_id)
+        if not isinstance(result.get("document"), dict) or not result["document"].get("file_id"):
+            raise TelegramError("Telegram document acknowledgement could not be verified", outcome="delivery_unknown")
+        return message_id
 
 
 def units(value: str) -> int:
@@ -146,6 +191,54 @@ def job_url(value: object) -> str:
     except ValueError:
         pass
     return ""
+
+
+def shortlist_entries(report: dict) -> list[dict]:
+    entries = report.get("shortlist")
+    entries = entries if isinstance(entries, list) else []
+    entries = [j for j in entries if isinstance(j, dict) and j.get("decision") in ("recommended", "review")]
+    priority = {"stretch_only": 0, "stretch_and_uncertain": 1, "uncertain": 2}
+    entries.sort(key=lambda j: (j["decision"] != "recommended", priority.get(j.get("review_category"), 3)))
+    return entries
+
+
+def csv_cell(value: object) -> str:
+    # Treat employer-controlled fields as text rather than spreadsheet formulas.
+    if isinstance(value, str):
+        value = " ".join(value.split())
+        if value[:1] in ("=", "+", "-", "@", "＝", "＋", "－", "＠"):
+            return "'" + value
+        return value
+    return ""
+
+
+def joined(value: object, sep: str = ", ") -> str:
+    return sep.join(x for x in value if isinstance(x, str)) if isinstance(value, list) else ""
+
+
+def format_csv(report: dict) -> bytes:
+    """All verified recommended/review jobs, without the digest's six-job cap."""
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
+    writer.writerow(CSV_COLUMNS)
+    for job in shortlist_entries(report):
+        minimum = job.get("minimum_experience_years")
+        writer.writerow([
+            csv_cell(job.get("company") or job.get("board")),
+            csv_cell(job.get("title")),
+            csv_cell(joined(job.get("locations"))),
+            minimum if type(minimum) in (int, float) and 0 <= minimum < 100 else "",
+            csv_cell(joined(job.get("matched_skills"))),
+            job["decision"],
+            csv_cell(job.get("review_category")),
+            csv_cell(joined(job.get("reasons"), "; ")),
+            job_url(job.get("source_url")),
+        ])
+    # UTF-8 BOM helps Excel recognize non-ASCII company and location names.
+    data = buffer.getvalue().encode("utf-8-sig", errors="replace")
+    if len(data) > MAX_CSV_BYTES:
+        raise TelegramError("CSV exceeds the attachment size limit")
+    return data
 
 
 def format_digest(report: dict) -> str:
@@ -179,11 +272,7 @@ def format_digest(report: dict) -> str:
         lines.append("Database import did not complete. Check local logs.")
     if status != "success":
         lines.append("Run needs attention. Check the local report.")
-    entries = report.get("shortlist")
-    entries = entries if isinstance(entries, list) else []
-    entries = [j for j in entries if isinstance(j, dict) and j.get("decision") in ("recommended", "review")]
-    priority = {"stretch_only": 0, "stretch_and_uncertain": 1, "uncertain": 2}
-    entries.sort(key=lambda j: (j["decision"] != "recommended", priority.get(j.get("review_category"), 3)))
+    entries = shortlist_entries(report)
     if not entries:
         lines.append("No shortlisted jobs in this run." if isinstance(verification, dict) else "No verified shortlist available.")
     else:
@@ -209,7 +298,11 @@ def format_digest(report: dict) -> str:
         lines += block
         shown += 1
     if len(entries) > shown:
-        lines.append(f"\n{len(entries) - shown} more in your local run report.")
+        remaining = len(entries) - shown
+        if isinstance(report.get("reports"), dict) and report["reports"].get("shortlist_csv"):
+            lines.append(f"\n{remaining} more in the complete CSV report (attachment follows).")
+        else:
+            lines.append(f"\n{remaining} more in your local run report.")
     lines.append("\nReview official job requirements before applying.")
     return "\n".join(lines)
 
@@ -219,15 +312,33 @@ def send_digest(report: dict) -> int:
     return TelegramClient(token).send(chat_id, format_digest(report))
 
 
+def send_csv(path: Path) -> int:
+    token, chat_id = credentials()
+    if path.stat().st_size > MAX_CSV_BYTES:
+        raise TelegramError("CSV exceeds the attachment size limit")
+    data = path.read_bytes()
+    # Keep two sends to the same chat apart; never use paid broadcasts or retries.
+    time.sleep(1.1)
+    return TelegramClient(token).send_document(chat_id, path.name, data)
+
+
 def main(args: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--pair-code", help="find the matching private /start command")
     modes.add_argument("--test-message", action="store_true", help="send one test message to the paired private chat")
+    modes.add_argument("--test-report", action="store_true", help="send a test message and empty CSV without searching")
     opts = parser.parse_args(args)
     try:
         if opts.pair_code:
             print(TelegramClient(token_from_env()).pair(opts.pair_code))
+        elif opts.test_report:
+            token, chat_id = credentials()
+            client = TelegramClient(token)
+            message_id = client.send(chat_id, "Job Search Automation: CSV delivery test (no job search performed).")
+            time.sleep(1.1)
+            document_id = client.send_document(chat_id, "Job_Search_TEST.csv", format_csv({"shortlist": []}))
+            print(f"Telegram accepted test message (message ID {message_id}) and CSV (message ID {document_id}).")
         else:
             token, chat_id = credentials()
             message_id = TelegramClient(token).send(chat_id, "Job Search Automation connected. This is a test notification.")
