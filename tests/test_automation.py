@@ -1,5 +1,6 @@
 """Offline orchestration tests with mocked child processes and temporary reports."""
 import io
+import csv
 import json
 import os
 from pathlib import Path
@@ -86,24 +87,58 @@ class AutomationTests(unittest.TestCase):
 
     def test_telegram_success_after_import(self):
         with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)):
-            with patch("automation.runner.telegram.send_digest", return_value=42) as send:
+            with patch("automation.runner.telegram.send_digest", return_value=42) as send, \
+                 patch("automation.runner.telegram.send_csv", return_value=43) as upload:
                 self.assertEqual(self.run_main(["--database", "exampledb", "--telegram"]), 0)
         send.assert_called_once()
+        upload.assert_called_once()
         s = self.summaries()[0]
         self.assertEqual(s["stages"]["import"], "completed")
-        self.assertEqual(s["notification"], {"channel": "telegram", "status": "accepted", "message_id": 42})
+        csv_path = Path(s["reports"]["shortlist_csv"])
+        upload.assert_called_once_with(csv_path)
+        self.assertTrue(csv_path.exists())
+        self.assertEqual(s["notification"]["status"], "accepted")
+        self.assertEqual(s["notification"]["message_id"], 42)
+        self.assertEqual(s["notification"]["attachment"], {"status": "accepted", "filename": csv_path.name, "message_id": 43})
+        rows = list(csv.DictReader(io.StringIO(csv_path.read_text(encoding="utf-8-sig"))))
+        self.assertEqual(len(rows), len(s["shortlist"]))
+        self.assertEqual(s["csv_export"]["rows"], len(s["shortlist"]))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Company"], "Example employer")
+        self.assertEqual(rows[0]["Required experience (years)"], "1.0")
+        self.assertIn("Java", rows[0]["Matched skills"])
+
+    def test_csv_send_failure_preserves_acknowledged_digest_and_import(self):
+        with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)), \
+             patch("automation.runner.telegram.send_digest", return_value=42) as send, \
+             patch("automation.runner.telegram.send_csv", side_effect=runner.telegram.TelegramError(
+                   "connection failed", outcome="delivery_unknown")) as upload:
+            self.assertEqual(self.run_main(["--database", "exampledb", "--telegram"]), 2)
+        send.assert_called_once()
+        upload.assert_called_once()
+        s = self.summaries()[0]
+        self.assertEqual(s["pipeline_status"], "success")
+        self.assertEqual(s["status"], "partial")
+        self.assertEqual(s["stages"]["import"], "completed")
+        self.assertEqual(s["notification"]["status"], "partial")
+        self.assertEqual(s["notification"]["message_id"], 42)
+        self.assertEqual(s["notification"]["attachment"]["status"], "delivery_unknown")
+        self.assertTrue(Path(s["reports"]["shortlist_csv"]).exists())
 
     def test_telegram_failure_preserves_pipeline_and_reports(self):
         with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)):
             with patch("automation.runner.telegram.send_digest", side_effect=runner.telegram.TelegramError(
-                    "connection failed", outcome="delivery_unknown")) as send:
+                    "connection failed", outcome="delivery_unknown")) as send, \
+                 patch("automation.runner.telegram.send_csv") as upload:
                 self.assertEqual(self.run_main(["--database", "exampledb", "--telegram"]), 2)
         send.assert_called_once()
+        upload.assert_not_called()
         s = self.summaries()[0]
         self.assertEqual(s["pipeline_status"], "success")
         self.assertEqual(s["status"], "partial")
         self.assertEqual(s["stages"]["import"], "completed")
         self.assertEqual(s["notification"]["status"], "delivery_unknown")
+        self.assertEqual(s["notification"]["attachment"]["status"], "not_attempted")
         self.assertTrue(Path(s["reports"]["verification"]).exists())
 
     def test_neon_preflight_before_discovery_and_forward_config(self):
@@ -168,6 +203,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.run_main(["--no-import"]), 0)
         self.assertEqual([c[0] for c in self.calls], ["discovery.engine", "verification.engine"])
         self.assertEqual(self.summaries()[0]["stages"]["import"], "skipped")
+        self.assertTrue(Path(self.summaries()[0]["reports"]["shortlist_csv"]).exists())
 
     def test_import_failure_preserves_reports_and_advances_completed_search(self):
         def fail_import(module, args, **kwargs):
