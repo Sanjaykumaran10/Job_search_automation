@@ -27,6 +27,7 @@ ROOT = f"https://{HOST}"
 # crawler origin or internal API host.
 POLICY_HOSTS = {HOST, "ibqbjb.fa.ocs.oraclecloud.com"}
 POLICY_REDIRECT_LIMIT = 5
+POLICY_NOT_FOUND = ROOT + "/errors/404"
 LISTING = ROOT + "/en/sites/Honeywell/jobs?location=India&locationLevel=country"
 AGENT = "JobSearchDiscovery"
 JOB_PATH = re.compile(r"/en/sites/Honeywell/job/([0-9]{1,30})/?")
@@ -44,11 +45,15 @@ class RedirectError(ProbeError):
 
 
 def policy_redirect(location, base):
-    """Follow only HTTPS public robots.txt files on approved origins."""
+    """Follow approved robots files or the observed same-origin 404 handler."""
     if not isinstance(location, str) or len(location) > 2048 or any(ord(c) < 32 for c in location):
         return None
     try:
         url = urlsplit(urljoin(base, location))
+        # Honeywell's observed robots redirect. The caller must verify the
+        # actual HTTP status; a soft-404 HTML response is not permission.
+        if url.geturl() == POLICY_NOT_FOUND and urlsplit(base).netloc == HOST:
+            return POLICY_NOT_FOUND
         if (url.scheme == "https" and url.netloc in POLICY_HOSTS
                 and not url.query and not url.fragment
                 and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*robots\.txt", url.path, re.I)
@@ -196,6 +201,7 @@ class Client:
         self.last = None
         self.delay = 1.0
         self.robots = None
+        self.policy_status = "unconfirmed"
         self.wildcard_denials = []
         self.halted = False
         self.opener = build_opener(_NoRedirect())
@@ -232,8 +238,15 @@ class Client:
         while True:
             try:
                 body = self._request(target)
+                if target == POLICY_NOT_FOUND:
+                    self.halted = True
+                    raise ProbeError("robots.txt redirected to an error handler without a confirmed HTTP 404")
+                self.policy_status = "text_policy"
                 break
             except RedirectError as exc:
+                if target == POLICY_NOT_FOUND:
+                    self.halted = True
+                    raise ProbeError("robots.txt error handler redirected again; policy remains unconfirmed") from None
                 next_url = policy_redirect(exc.location, target)
                 if not next_url:
                     self.halted = True
@@ -244,10 +257,13 @@ class Client:
                 visited.add(next_url)
                 target = next_url
             except ProbeError as exc:
-                # A direct 404 is the explicit absent-file case. A failed
-                # redirected policy is not permission to crawl.
-                if str(exc) != "HTTP 404" or len(visited) != 1:
+                # Only a direct 404 or the observed same-origin 404 handler
+                # returning an actual HTTP 404 establishes a missing policy.
+                # Other redirects, auth errors, rate limits and server/network
+                # failures do not establish that the resource is unavailable.
+                if str(exc) != "HTTP 404" or (len(visited) != 1 and target != POLICY_NOT_FOUND):
                     raise
+                self.policy_status = "missing_http_404"
                 body = ""
                 break
         if re.search(r"<\s*(html|!doctype)", body, re.I):
@@ -312,7 +328,9 @@ def probe(client, max_jobs=5):
 
     try:
         collect(client.policy(), ROOT)
+        report["robots_policy_status"] = getattr(client, "policy_status", "unconfirmed")
     except ProbeError as exc:
+        report["robots_policy_status"] = "unconfirmed"
         report["errors"].append(f"robots: {exc}")
         report["requests_attempted"] = client.attempts
         return report
