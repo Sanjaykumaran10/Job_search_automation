@@ -150,6 +150,31 @@ class PilotTests(unittest.TestCase):
                 client.get(JOB)
         self.assertTrue(client.halted)
 
+    def test_observed_error_handler_actual_404_is_absent_policy(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", side_effect=[
+                p.RedirectError(302, "/errors/404"), p.ProbeError("HTTP 404")]) as fetch:
+            self.assertEqual(client.policy(), [])
+        self.assertEqual(client.policy_status, "missing_http_404")
+        self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                         [p.ROOT + "/robots.txt", p.POLICY_NOT_FOUND])
+
+    def test_soft_error_handler_is_not_permission(self):
+        for body in ("<html>404</html>", "", "User-agent: *"):
+            client = p.Client(10)
+            with patch.object(client, "_request", side_effect=[
+                    p.RedirectError(302, "/errors/404"), body]):
+                with self.assertRaisesRegex(p.ProbeError, "without a confirmed HTTP 404"):
+                    client.policy()
+            self.assertIsNone(client.robots)
+
+    def test_error_handler_cannot_redirect_again(self):
+        client = p.Client(10)
+        with patch.object(client, "_request", side_effect=[
+                p.RedirectError(302, "/errors/404"), p.RedirectError(302, "/robots.txt")]):
+            with self.assertRaisesRegex(p.ProbeError, "redirected again"):
+                client.policy()
+
 
 if __name__ == "__main__":
     unittest.main()
