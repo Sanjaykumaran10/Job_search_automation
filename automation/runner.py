@@ -311,9 +311,16 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         result["verification"] = {"ats_requests_attempted": verified["ats_requests_attempted"],
                                   "duplicates_removed": verified.get("duplicates_removed", 0),
                                   **payload["counts"]}
+        company_names = {(c.provider, c.board.casefold()): c.company
+                         for c in (registry or []) if c.status == "configured"}
         result["shortlist"] = [
-            {"board": r["board"], "title": r["posting"]["title"], "locations": r["posting"]["locations"],
+            {"board": r["board"],
+             "company": (r["posting"].get("company_name") or
+                         company_names.get((r["provider"], r["board"].casefold()), r["board"])),
+             "title": r["posting"]["title"], "locations": r["posting"]["locations"],
              "decision": r["decision"], "review_category": r.get("review_category"),
+             "minimum_experience_years": r["details"].get("minimum_experience_years"),
+             "matched_skills": r["details"].get("matched_skills", []),
              "source_url": r["source_url"], "reasons": r["details"]["reasons"]}
             for r in payload["jobs"] if r["decision"] in ("recommended", "review")
         ]
@@ -353,6 +360,22 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 # Persist the pipeline outcome before a side-effecting send.
                 # No automatic resend on timeout or uncertain acknowledgement.
                 result["pipeline_status"] = result["status"]
+                csv_path = None
+                if "shortlist" in result:
+                    # Derived only from the validated report; a zero-match run
+                    # still has a header-only CSV. Save for local/cloud artifacts.
+                    try:
+                        filename = "Job_Search_" + result["started_at"][:10] + ".csv"
+                        target = run_dir / filename
+                        target.write_bytes(telegram.format_csv(result))
+                        csv_path = target
+                        result["reports"]["shortlist_csv"] = str(target)
+                        result["csv_export"] = {"status": "saved", "rows": len(result["shortlist"])}
+                    except (OSError, ValueError, telegram.TelegramError):
+                        result["csv_export"] = {"status": "failed", "error": "CSV report could not be saved"}
+                        if code == 0:
+                            code = 2
+                            result["status"] = "partial"
                 result["notification"] = {"channel": "telegram", "status": "sending"} if opts.telegram else {"status": "disabled"}
                 write_json(run_dir / "run-summary.json", result)
                 if opts.telegram:
@@ -369,6 +392,29 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                         if code == 0:
                             code = 2
                             result["status"] = "partial"
+                    if csv_path is not None:
+                        notification = result["notification"]
+                        if notification["status"] == "accepted":
+                            # Persist the confirmed digest before the separately
+                            # acknowledged document send; never resend on error.
+                            notification["status"] = "sending"
+                            notification["attachment"] = {"status": "sending", "filename": csv_path.name}
+                            write_json(run_dir / "run-summary.json", result)
+                            try:
+                                document_id = telegram.send_csv(csv_path)
+                                notification["attachment"].update(status="accepted", message_id=document_id)
+                                notification["status"] = "accepted"
+                            except telegram.TelegramError as exc:
+                                notification["attachment"].update(status=exc.outcome, error=str(exc))
+                                notification["status"] = "partial"
+                            except (ValueError, OSError):
+                                notification["attachment"].update(status="failed", error="CSV attachment could not be read or sent")
+                                notification["status"] = "partial"
+                            if notification["status"] == "partial" and code == 0:
+                                code = 2
+                                result["status"] = "partial"
+                        else:
+                            notification["attachment"] = {"status": "not_attempted", "filename": csv_path.name}
                     write_json(run_dir / "run-summary.json", result)
                 print(json.dumps(result, ensure_ascii=True, indent=2), flush=True)
         finally:
@@ -391,7 +437,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--company-max-candidates", type=int, default=60)
     database_options(parser)
     parser.add_argument("--no-import", action="store_true", help="save verified reports without database writes")
-    parser.add_argument("--telegram", action="store_true", help="send one digest to the paired private Telegram chat")
+    parser.add_argument("--telegram", action="store_true", help="send digest and verified shortlist CSV to the paired private Telegram chat")
     parser.add_argument("--dry-run", action="store_true", help="preview chosen queries and stages, no network or state writes")
     opts = parser.parse_args(args)
     try:
