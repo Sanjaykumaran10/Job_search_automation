@@ -32,9 +32,15 @@ ATS_HOSTS = {
     "jobs.lever.co": "lever",
     "jobs.eu.lever.co": "lever_eu",
     "jobs.ashbyhq.com": "ashby",
+    "jobs.smartrecruiters.com": "smartrecruiters",
+    "apply.workable.com": "workable",
 }
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 BOARD = r"[A-Za-z0-9_.-]+"
+TENANT = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+WORKABLE_ID = r"[A-Za-z0-9]{6,20}"
+SMART_ID = r"[0-9]{1,30}"
+PINPOINT_HOST = re.compile(fr"({TENANT})\.pinpointhq\.com")
 TRACKING = {"gclid", "fbclid", "msclkid"}
 
 
@@ -155,20 +161,43 @@ def parse_candidate(result: dict, query: SearchQuery) -> Candidate | None:
         return None
     snippet = clean_text(result.get("description"), 2000)
     provider = ATS_HOSTS.get(host)
+    tenant = PINPOINT_HOST.fullmatch(host)
+    if tenant:
+        provider = "pinpoint"
     board = job = None
     path = url.path.rstrip("/")
     if provider:
-        if provider == "greenhouse":
-            match = re.fullmatch(fr"/({BOARD})/jobs/(\d+)(?:/apply)?", path)
+        if provider == "pinpoint":
+            match = re.fullmatch(fr"/(?:[a-z]{{2}}(?:-[A-Z]{{2}})?/)?postings/({UUID})(?:/apply)?", path)
+            if not match:
+                return None
+            board, job = tenant.group(1).lower(), match.group(1).lower()
+            canonical_host, job_path = f"{board}.pinpointhq.com", f"/postings/{job}"
         else:
-            match = re.fullmatch(fr"/({BOARD})/({UUID})(?:/apply)?", path)
-        if not match or match.group(1) in {".", ".."}:
-            return None  # avoid ATS board home pages and arbitrary paths
-        board, job = match.groups()
-        if provider != "greenhouse":
-            job = job.lower()
-        canonical_host = "job-boards.greenhouse.io" if provider == "greenhouse" else host
-        job_path = f"/{board}/jobs/{job}" if provider == "greenhouse" else f"/{board}/{job}"
+            if provider == "greenhouse":
+                match = re.fullmatch(fr"/({BOARD})/jobs/({SMART_ID})(?:/apply)?", path)
+            elif provider == "smartrecruiters":
+                match = re.fullmatch(fr"/({BOARD})/({SMART_ID})(?:-[A-Za-z0-9_.~-]+)?", path)
+            elif provider == "workable":
+                match = re.fullmatch(fr"/({TENANT})/j/({WORKABLE_ID})(?:/apply)?", path)
+            else:
+                match = re.fullmatch(fr"/({BOARD})/({UUID})(?:/apply)?", path)
+            if not match or match.group(1) in {".", ".."} or len(match.group(1)) > 150:
+                return None
+            board, job = match.groups()
+            canonical_host = "job-boards.greenhouse.io" if provider == "greenhouse" else host
+            if provider == "smartrecruiters":
+                board = board.lower()
+            elif provider == "workable":
+                board, job = board.lower(), job.upper()
+            elif provider != "greenhouse":
+                job = job.lower()
+            if provider == "greenhouse":
+                job_path = f"/{board}/jobs/{job}"
+            elif provider == "workable":
+                job_path = f"/{board}/j/{job}"
+            else:
+                job_path = f"/{board}/{job}"
         canonical = urlunsplit(("https", canonical_host, job_path, "", ""))
         key = f"{provider}:{board}:{job}"
     else:

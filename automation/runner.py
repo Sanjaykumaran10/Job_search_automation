@@ -20,6 +20,7 @@ from discovery.company_monitor import (DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAU
 from discovery.providers import PROVIDERS, TAVILY_COUNTRIES
 from persistence.importer import (read_report, database_options, database_args, validate_database,
                                   read_lifecycle, job_identity)
+from verification.ats import MAX_REQUESTS, MAX_CANDIDATES
 from verification.matching import MatchProfile
 from notifications import telegram
 
@@ -238,7 +239,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
             ccode = run_module("discovery.company_monitor", [
                 "--registry", str(registry_config), "--profile", str(verification_config),
                 "--max-boards", str(cp["boards_planned"]), "--max-requests", str(cp["board_request_limit"]),
-                "--max-candidates", str(cp["candidate_limit"]), "--max-pages", "2", "--output", str(cpath)])
+                "--max-candidates", str(cp["candidate_limit"]), "--max-pages", "3", "--output", str(cpath)])
             if ccode == 1 and not cpath.exists():
                 result["stages"]["company_discovery"] = "failed"
                 result["company_discovery"] = {"boards_planned": cp["boards_planned"], "boards_completed": 0,
@@ -464,9 +465,9 @@ def main(args: list[str] | None = None) -> int:
     opts = parser.parse_args(args)
     try:
         if ((opts.max_queries is not None and not 1 <= opts.max_queries <= 100)
-                or not 1 <= opts.max_requests <= 100 or not 1 <= opts.company_max_requests <= 100
-                or not 1 <= opts.company_max_candidates <= 100):
-            raise ValueError("request budgets must be integers from 1 to 100")
+                or not 1 <= opts.max_requests <= MAX_REQUESTS or not 1 <= opts.company_max_requests <= MAX_REQUESTS
+                or not 1 <= opts.company_max_candidates <= MAX_CANDIDATES):
+            raise ValueError("invalid query, ATS request or company candidate budget")
         remote = False if opts.no_import else validate_database(opts)
         profile = Profile.load(opts.discovery_profile)
         match_profile = MatchProfile.load(opts.verification_profile)

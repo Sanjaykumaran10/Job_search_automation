@@ -10,15 +10,17 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from discovery.engine import BOARD, UUID, SearchQuery, parse_candidate
-from verification.ats import ATSClient, FetchError, Posting, obj, strings
+from discovery.engine import BOARD, UUID, TENANT, SearchQuery, parse_candidate
+from verification.ats import ATSClient, FetchError, Posting, obj, strings, _new_posting, MAX_REQUESTS, MAX_CANDIDATES, PAGINATED_PROVIDERS
 from verification.matching import MatchProfile, role_fit, location_fit
 
 DEFAULT_REGISTRY = Path(__file__).with_name("company_registry.json")
-MAX_DAILY_BOARDS = 50
-DEFAULT_DAILY_BOARD_REQUESTS = 80
+MAX_DAILY_BOARDS = 100
+DEFAULT_DAILY_BOARD_REQUESTS = 140
 BOARD_HOSTS = {"greenhouse": "job-boards.greenhouse.io", "lever": "jobs.lever.co",
-               "lever_eu": "jobs.eu.lever.co", "ashby": "jobs.ashbyhq.com"}
+               "lever_eu": "jobs.eu.lever.co", "ashby": "jobs.ashbyhq.com",
+               "smartrecruiters": "jobs.smartrecruiters.com", "workable": "apply.workable.com",
+               "pinpoint": "pinpointhq.com"}
 SOFTWARE_TITLE = re.compile(r"\b(?:software|back[ -]?end|full[ -]?stack|java|sde[12]?|application\s+(?:developer|engineer)|product\s+engineer|programmer|developer)\b", re.I)
 
 
@@ -57,7 +59,12 @@ def load_registry(path: Path) -> list[Company]:
             if (not isinstance(provider, str) or provider not in BOARD_HOSTS
                     or not isinstance(board, str) or len(board) > 150 or board in {".", ".."} or not re.fullmatch(BOARD, board)):
                 raise ValueError("Configured company lacks a supported board identity")
-            if url != f"https://{BOARD_HOSTS[provider]}/{board}" or (provider, board.casefold()) in boards:
+            if provider in {"pinpoint", "workable"} and not re.fullmatch(TENANT, board):
+                raise ValueError("Invalid hosted career-site tenant")
+            if provider in {"pinpoint", "workable", "smartrecruiters"} and board != board.lower():
+                raise ValueError("New provider board names must be canonical lowercase")
+            expected = f"https://{board}.pinpointhq.com" if provider == "pinpoint" else f"https://{BOARD_HOSTS[provider]}/{board}"
+            if url != expected or (provider, board.casefold()) in boards:
                 raise ValueError("Company board URL mismatch or duplicate board identity")
             boards.add((provider, board.casefold()))
         elif status == "connector_pending":
@@ -85,6 +92,16 @@ def entry_candidate(company, entry):
         return None
     provider, board = company.provider, company.board
     title, url, locations, countries = None, None, [], []
+    query = SearchQuery("", "", "web", "Official company board: " + company.company)
+    if provider in {"smartrecruiters", "pinpoint", "workable"}:
+        parsed = _new_posting(provider, board, entry)
+        if not parsed:
+            return None
+        source_url, hint = parsed
+        candidate = parse_candidate({"url": source_url, "title": hint.title}, query)
+        if not candidate or candidate.provider != provider or candidate.board != board:
+            return None
+        return candidate, hint
     if provider == "greenhouse":
         job = entry.get("id")
         if type(job) is not int or not 0 < job < 10**30:
@@ -129,20 +146,27 @@ def entry_candidate(company, entry):
 def monitor(registry, profile, client, *, max_boards=6, offset=0, max_pages=2, max_candidates=30):
     selected, next_offset, eligible = choose_boards(registry, offset, max_boards, profile)
     board_results, queues, seen = [], [], set()
+    offsets = [0] * len(selected)
+    active = [True] * len(selected)
     for company in selected:
-        info = {"company": company.company, "provider": company.provider, "board": company.board,
+        board_results.append({"company": company.company, "provider": company.provider, "board": company.board,
                 "status": "success", "pages": 0, "listed_entries": 0, "unlisted_entries": 0,
                 "invalid_entries": 0, "screened_role": 0, "screened_location": 0,
-                "duplicate_entries": 0, "eligible_candidates": 0, "selected_candidates": 0}
-        queue = []
-        page_offset = 0
-        for page in range(max_pages):
+                "duplicate_entries": 0, "eligible_candidates": 0, "selected_candidates": 0})
+        queues.append([])
+    for page in range(max_pages):
+        for index, company in enumerate(selected):
+            if not active[index]:
+                continue
+            info, queue = board_results[index], queues[index]
             try:
-                entries, more = client.fetch_board_page(company.provider, company.board, offset=page_offset)
+                kwargs = {"country": profile.country} if company.provider == "smartrecruiters" else {}
+                entries, more = client.fetch_board_page(company.provider, company.board, offset=offsets[index], **kwargs)
             except FetchError as exc:
                 info["status"] = "partial" if info["pages"] else "failed"
                 info["error"] = str(exc)
-                break
+                active[index] = False
+                continue
             info["pages"] += 1
             info["listed_entries"] += len(entries)
             for entry in entries:
@@ -168,21 +192,23 @@ def monitor(registry, profile, client, *, max_boards=6, offset=0, max_pages=2, m
                 data = asdict(candidate)
                 data["company_hint"] = company.company
                 data["locations_hint"] = hint.locations
-                # Discovery never asserts eligibility based on these hints.
                 queue.append(((location != "match", role != "match"), data))
             if not more:
-                break
-            if company.provider not in {"lever", "lever_eu"} or page + 1 == max_pages:
+                active[index] = False
+            elif company.provider not in PAGINATED_PROVIDERS or page + 1 == max_pages:
                 info["status"] = "partial"
                 info["notice"] = "Board listing may be incomplete within page budget"
-                break
-            page_offset += len(entries)
+                active[index] = False
+            else:
+                offsets[index] += len(entries)
+        if not any(active):
+            break
+    for info, queue in zip(board_results, queues):
         if info["invalid_entries"] and info["status"] == "success":
             info["status"] = "partial"
         queue.sort(key=lambda row: row[0])
         info["eligible_candidates"] = len(queue)
-        board_results.append(info)
-        queues.append([row[1] for row in queue])
+    queues = [[row[1] for row in queue] for queue in queues]
     # Fair round robin among boards, with stronger title/location evidence
     # first inside each board. A large employer cannot take the entire budget.
     result = []
@@ -224,7 +250,7 @@ def main(args=None):
     opts = parser.parse_args(args)
     try:
         if not (1 <= opts.max_boards <= MAX_DAILY_BOARDS and 0 <= opts.offset and 1 <= opts.max_pages <= 5
-                and 1 <= opts.max_requests <= 100 and 1 <= opts.max_candidates <= 100):
+                and 1 <= opts.max_requests <= MAX_REQUESTS and 1 <= opts.max_candidates <= MAX_CANDIDATES):
             raise ValueError("Invalid board, page, request or candidate budget")
         registry, profile = load_registry(opts.registry), MatchProfile.load(opts.profile)
         if opts.output and opts.output.exists():

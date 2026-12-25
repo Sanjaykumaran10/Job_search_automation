@@ -352,6 +352,209 @@
       "career_url": "https://jobs.ashbyhq.com/secfix"
     },
     {
+      "company": "PayPay India",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "pay2dc",
+      "career_url": "https://job-boards.greenhouse.io/pay2dc"
+    },
+    {
+      "company": "OpenFX",
+      "status": "configured",
+      "provider": "greenhouse",
+      "board": "openfx",
+      "career_url": "https://job-boards.greenhouse.io/openfx"
+    },
+    {
+      "company": "Everbridge",
+      "status": "configured",
+      "provider": "lever",
+      "board": "everbridge",
+      "career_url": "https://jobs.lever.co/everbridge"
+    },
+    {
+      "company": "Sprinto",
+      "status": "configured",
+      "provider": "lever",
+      "board": "Sprinto",
+      "career_url": "https://jobs.lever.co/Sprinto"
+    },
+    {
+      "company": "Brillio",
+      "status": "configured",
+      "provider": "lever",
+      "board": "brillio-2",
+      "career_url": "https://jobs.lever.co/brillio-2"
+    },
+    {
+      "company": "Paytm",
+      "status": "configured",
+      "provider": "lever",
+      "board": "paytm",
+      "career_url": "https://jobs.lever.co/paytm"
+    },
+    {
+      "company": "OpenObserve",
+      "status": "configured",
+      "provider": "ashby",
+      "board": "openobserve-careers",
+      "career_url": "https://jobs.ashbyhq.com/openobserve-careers"
+    },
+    {
+      "company": "Freshworks",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "freshworks",
+      "career_url": "https://jobs.smartrecruiters.com/freshworks"
+    },
+    {
+      "company": "Swiggy",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "swiggy",
+      "career_url": "https://jobs.smartrecruiters.com/swiggy"
+    },
+    {
+      "company": "PhonePe",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "phonepelimited",
+      "career_url": "https://jobs.smartrecruiters.com/phonepelimited"
+    },
+    {
+      "company": "Bosch",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "boschgroup",
+      "career_url": "https://jobs.smartrecruiters.com/boschgroup"
+    },
+    {
+      "company": "LinkedIn",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "linkedin3",
+      "career_url": "https://jobs.smartrecruiters.com/linkedin3"
+    },
+    {
+      "company": "ServiceNow",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "servicenow",
+      "career_url": "https://jobs.smartrecruiters.com/servicenow"
+    },
+    {
+      "company": "Western Digital",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "westerndigital",
+      "career_url": "https://jobs.smartrecruiters.com/westerndigital"
+    },
+    {
+      "company": "Experian",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "experian",
+      "career_url": "https://jobs.smartrecruiters.com/experian"
+    },
+    {
+      "company": "NielsenIQ",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "nielseniq",
+      "career_url": "https://jobs.smartrecruiters.com/nielseniq"
+    },
+    {
+      "company": "Renesas",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "renesaselectronics",
+      "career_url": "https://jobs.smartrecruiters.com/renesaselectronics"
+    },
+    {
+      "company": "Nexthink",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "nexthink",
+      "career_url": "https://jobs.smartrecruiters.com/nexthink"
+    },
+    {
+      "company": "Endava",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "endava",
+      "career_url": "https://jobs.smartrecruiters.com/endava"
+    },
+    {
+      "company": "Ubisoft",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "ubisoft2",
+      "career_url": "https://jobs.smartrecruiters.com/ubisoft2"
+    },
+    {
+      "company": "Adobe",
+      "status": "configured",
+      "provider": "smartrecruiters",
+      "board": "adobe1",
+      "career_url": "https://jobs.smartrecruiters.com/adobe1"
+    },
+    {
+      "company": "Sun King",
+      "status": "configured",
+      "provider": "pinpoint",
+      "board": "sunking",
+      "career_url": "https://sunking.pinpointhq.com"
+    },
+    {
+      "company": "Hiver",
+      "status": "configured",
+      "provider": "pinpoint",
+      "board": "hiverhq",
+      "career_url": "https://hiverhq.pinpointhq.com"
+    },
+    {
+      "company": "Forterro",
+      "status": "configured",
+      "provider": "pinpoint",
+      "board": "forterro",
+      "career_url": "https://forterro.pinpointhq.com"
+    },
+    {
+      "company": "AI Accountant",
+      "status": "configured",
+      "provider": "workable",
+      "board": "ai-accountant",
+      "career_url": "https://apply.workable.com/ai-accountant"
+    },
+    {
+      "company": "Botsync",
+      "status": "configured",
+      "provider": "workable",
+      "board": "botsync-1",
+      "career_url": "https://apply.workable.com/botsync-1"
+    },
+    {
+      "company": "YouTrip",
+      "status": "configured",
+      "provider": "workable",
+      "board": "youtrip",
+      "career_url": "https://apply.workable.com/youtrip"
+    },
+    {
+      "company": "Mindera",
+      "status": "configured",
+      "provider": "workable",
+      "board": "minderacraft",
+      "career_url": "https://apply.workable.com/minderacraft"
+    },
+    {
+      "company": "Proximity Works",
+      "status": "configured",
+      "provider": "workable",
+      "board": "prox-works",
+      "career_url": "https://apply.workable.com/prox-works"
+    },
+    {
       "company": "Google",
       "status": "connector_pending",
       "career_url": "https://www.google.com/about/careers/applications/",
@@ -367,18 +570,6 @@
       "company": "Microsoft",
       "status": "connector_pending",
       "career_url": "https://careers.microsoft.com/",
-      "note": "Official careers site; a supported direct connector has not been implemented."
-    },
-    {
-      "company": "Swiggy",
-      "status": "connector_pending",
-      "career_url": "https://careers.swiggy.in/",
-      "note": "Official careers site; a supported direct connector has not been implemented."
-    },
-    {
-      "company": "Freshworks",
-      "status": "connector_pending",
-      "career_url": "https://www.freshworks.com/company/careers/",
       "note": "Official careers site; a supported direct connector has not been implemented."
     }
   ]
