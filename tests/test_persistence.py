@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from persistence.importer import canonical, main, prepare, render_script
+from persistence.importer import (canonical, main, prepare, render_script, lifecycle_document,
+                                  read_lifecycle, LIFECYCLE_PREFIX)
 from test_verification import FakeOpener, greenhouse, lever, web, gh_payload
 from verification.ats import ATSClient
 from verification.engine import verify_candidates
@@ -36,6 +37,54 @@ class PersistenceTests(unittest.TestCase):
         b = prepare(self.report)
         self.assertEqual(a["batch_id"], b["batch_id"])
         self.assertEqual(a["jobs"], b["jobs"])
+
+    def test_lifecycle_coverage_and_status_validation(self):
+        payload = prepare(self.report)
+        rows = [{**{key: r[key] for key in ("provider", "board", "external_job_id")},
+                 "tag": "existing" if r["verification_status"] == "published" else "closed"}
+                for r in payload["jobs"]]
+        doc = lifecycle_document(payload, rows)
+        self.assertEqual(doc["batch_id"], payload["batch_id"])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tags.json"
+            p.write_text(json.dumps(doc))
+            self.assertEqual(read_lifecycle(p, payload), doc)
+            p.write_text(json.dumps({**doc, "batch_id": "bad"}))
+            with self.assertRaises(ValueError):
+                read_lifecycle(p, payload)
+        for invalid in (rows[:1], rows[:1] * 2, [{**rows[0], "tag": "unknown"}, rows[1]],
+                        [{**rows[0], "external_job_id": "wrong"}, rows[1]]):
+            with self.assertRaises(ValueError):
+                lifecycle_document(payload, invalid)
+        sql = render_script(payload, with_lifecycle=True)
+        self.assertIn("c.checked_at < r.checked_at", sql)
+        self.assertLess(sql.index(LIFECYCLE_PREFIX), sql.index("COMMIT;"))
+        self.assertNotIn(LIFECYCLE_PREFIX, render_script(payload))
+
+    def test_import_lifecycle_saves_tags_only_after_commit_ack(self):
+        payload = prepare(self.report)
+        rows = [{**{key: r[key] for key in ("provider", "board", "external_job_id")},
+                 "tag": "new" if r["verification_status"] == "published" else "unavailable"}
+                for r in payload["jobs"]]
+        with tempfile.TemporaryDirectory() as d:
+            p, out = Path(d) / "report.json", Path(d) / "lifecycle.json"
+            p.write_text(json.dumps(self.report))
+            def fake_run(cmd, **kwargs):
+                self.assertIn("-A", cmd)
+                self.assertIn("-t", cmd)
+                self.assertIn(LIFECYCLE_PREFIX, Path(cmd[-1]).read_text())
+                return type("Result", (), {"returncode": 0, "stdout": "imported|2\n" + LIFECYCLE_PREFIX + json.dumps(rows)})()
+            with patch("persistence.importer.shutil.which", return_value="psql"), \
+                 patch("persistence.importer.subprocess.run", side_effect=fake_run), patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(main([str(p), "--database", "localdb", "--lifecycle-output", str(out)]), 0)
+            self.assertEqual(read_lifecycle(out, payload), lifecycle_document(payload, rows))
+            out.unlink()
+            with patch("persistence.importer.shutil.which", return_value="psql"), \
+                 patch("persistence.importer.subprocess.run") as run, patch("sys.stdout", new=io.StringIO()), patch("sys.stderr", new=io.StringIO()):
+                run.return_value.returncode = 0
+                run.return_value.stdout = "imported|2\n"
+                self.assertEqual(main([str(p), "--database", "localdb", "--lifecycle-output", str(out)]), 2)
+                self.assertFalse(out.exists())
 
     def test_reassessment_keeps_original_observation_time(self):
         a = prepare(self.report)
