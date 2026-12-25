@@ -1,6 +1,6 @@
 # Phase 5 — Private Telegram notifications
 
-The existing Windows scheduled task can send one plain-text digest at the end
+The existing Windows scheduled task or cloud runner can send a plain-text digest and CSV at the end
 of each run. It remains disabled until you explicitly pair a dedicated bot.
 Telegram's ordinary Bot API messages are free within its rate limits. Paid
 broadcasts are explicitly disabled. No additional Python packages are needed.
@@ -42,10 +42,24 @@ shortlisted roles with direct supported ATS links when available. Stretch-only
 roles are listed before other review roles, after recommended roles. Even a
 successful run with no shortlist sends a status message. The results describe
 the current run, not necessarily newly discovered jobs or a database-wide
-report. Check job requirements before applying. Full reports remain local.
+report. Check job requirements before applying. The attached
+`Job_Search_YYYY-MM-DD.csv` includes every recommended and manual-review
+job from the same validated report (including zero matches as a header-only
+file). Its date is the UTC run-start date. The columns include company,
+title, location, minimum experience (blank if unknown), matched skills,
+decision, review category, reasons and official application link.
+Recommended results appear first. No new searches or database queries are
+required. CSV cells from employer data are treated as text and the file
+is UTF-8 with BOM for Excel. The file is also preserved alongside the
+JSON reports in the private run artifacts.
 
 The run summary records `pipeline_status` separately from delivery status.
-`accepted` means Telegram acknowledged the send, not a read receipt.
+`accepted` means Telegram acknowledged the required sends, not a read receipt.
+The digest message ID and attachment status/message ID are recorded
+separately; if only the attachment fails, overall delivery is `partial` and
+the original digest and CSV artifact remain available. An unacknowledged
+digest prevents an attachment send. The two requests are spaced apart to
+respect private-chat rate limits and paid broadcast remains disabled.
 `failed` means a rejection or pre-send failure; `delivery_unknown` means
 the message may or may not have reached Telegram. `sending` left after abrupt
 termination is similarly ambiguous. There is no automatic resend because
@@ -57,9 +71,12 @@ result in no notification. Check local task logs for those failures.
 
 Offline tests mock the Telegram API; real pairing and Windows scheduled
 delivery must be confirmed on the machine. The setup test message makes
-no job-search queries.
+no job-search queries. The cloud `check` mode sends a clearly labeled
+test message plus a header-only `Job_Search_TEST.csv` with no actual
+job data and consumes no Tavily credits.
 
 References:
 - [Telegram bot FAQ and rate limits](https://core.telegram.org/bots/faq)
 - [Telegram sendMessage API](https://core.telegram.org/bots/api#sendmessage)
+- [Telegram sendDocument API](https://core.telegram.org/bots/api#senddocument)
 - [Telegram getUpdates API](https://core.telegram.org/bots/api#getupdates)
