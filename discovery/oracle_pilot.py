@@ -22,6 +22,11 @@ from verification.ats import _NoRedirect, plain
 
 HOST = "careers.honeywell.com"
 ROOT = f"https://{HOST}"
+# Independently identified Honeywell public Oracle Candidate Experience host.
+# This is permitted ONLY as a robots.txt redirect destination, not a fallback
+# crawler origin or internal API host.
+POLICY_HOSTS = {HOST, "ibqbjb.fa.ocs.oraclecloud.com"}
+POLICY_REDIRECT_LIMIT = 5
 LISTING = ROOT + "/en/sites/Honeywell/jobs?location=India&locationLevel=country"
 AGENT = "JobSearchDiscovery"
 JOB_PATH = re.compile(r"/en/sites/Honeywell/job/([0-9]{1,30})/?")
@@ -30,6 +35,44 @@ MAX_BYTES = 5_000_000
 
 class ProbeError(Exception):
     pass
+
+
+class RedirectError(ProbeError):
+    def __init__(self, status, location):
+        super().__init__(f"HTTP {status}")
+        self.location = location
+
+
+def policy_redirect(location, base):
+    """Follow only HTTPS public robots.txt files on approved origins."""
+    if not isinstance(location, str) or len(location) > 2048 or any(ord(c) < 32 for c in location):
+        return None
+    try:
+        url = urlsplit(urljoin(base, location))
+        if (url.scheme == "https" and url.netloc in POLICY_HOSTS
+                and not url.query and not url.fragment
+                and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*robots\.txt", url.path, re.I)
+                and not any(p.lower() in {"hcmrestapi", "api", "admin", "login"} for p in url.path.split("/"))):
+            return f"https://{url.netloc}{url.path}"
+    except ValueError:
+        pass
+    return None
+
+
+def redirect_summary(location, base):
+    # Do not print query parameters, fragments or credential-bearing URLs.
+    if isinstance(location, str) and len(location) <= 2048:
+        try:
+            url = urlsplit(urljoin(base, location))
+            host = url.hostname or "(unknown host)"
+            path = url.path[:200]
+            if re.fullmatch(r"[A-Za-z0-9.-]+", host) and re.fullmatch(r"/[A-Za-z0-9_./-]*", path):
+                return host + path
+            if re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                return host + " (path omitted)"
+        except ValueError:
+            pass
+    return "(unavailable)"
 
 
 def allowed_url(value, base=ROOT):
@@ -172,6 +215,8 @@ class Client:
                     raise ProbeError("Response exceeds size cap")
                 return data.decode("utf-8-sig", errors="strict")
         except HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                raise RedirectError(exc.code, exc.headers.get("Location") if exc.headers else None) from None
             if exc.code in (401, 403, 429, 503) or 300 <= exc.code < 400:
                 self.halted = True
             raise ProbeError(f"HTTP {exc.code}") from None
@@ -182,15 +227,35 @@ class Client:
             self.last = time.monotonic()
 
     def policy(self):
-        try:
-            body = self._request(ROOT + "/robots.txt")
-        except ProbeError as exc:
-            # A 404 is the explicit absent-file case; other failures are not permission.
-            if str(exc) != "HTTP 404":
-                raise
-            body = ""
+        target = ROOT + "/robots.txt"
+        visited = {target}
+        while True:
+            try:
+                body = self._request(target)
+                break
+            except RedirectError as exc:
+                next_url = policy_redirect(exc.location, target)
+                if not next_url:
+                    self.halted = True
+                    raise ProbeError(f"{exc}; unapproved robots redirect to {redirect_summary(exc.location, target)}") from None
+                if next_url in visited or len(visited) > POLICY_REDIRECT_LIMIT:
+                    self.halted = True
+                    raise ProbeError("robots.txt redirect loop or redirect cap") from None
+                visited.add(next_url)
+                target = next_url
+            except ProbeError as exc:
+                # A direct 404 is the explicit absent-file case. A failed
+                # redirected policy is not permission to crawl.
+                if str(exc) != "HTTP 404" or len(visited) != 1:
+                    raise
+                body = ""
+                break
         if re.search(r"<\s*(html|!doctype)", body, re.I):
             raise ProbeError("robots.txt did not contain a text policy")
+        meaningful = [line.split("#", 1)[0].strip() for line in body.splitlines()]
+        if any(meaningful) and not any(re.match(r"(?i)^(?:user-agent|sitemap)\s*:", line)
+                                      for line in meaningful):
+            raise ProbeError("robots.txt response lacks recognizable policy directives")
         # urllib.robotparser does not implement wildcard path rules. Enforce
         # matching wildcard disallows conservatively, even from other groups;
         # do not use an Allow exception to override them.
@@ -222,7 +287,11 @@ class Client:
         if (not self.robots.can_fetch(AGENT, url)
                 or any(rule.search(target) for rule in self.wildcard_denials)):
             raise ProbeError("robots.txt disallows this page")
-        return self._request(url)
+        try:
+            return self._request(url)
+        except RedirectError as exc:
+            self.halted = True
+            raise ProbeError(f"{exc}; public page redirect to {redirect_summary(exc.location, url)}") from None
 
 
 def probe(client, max_jobs=5):
