@@ -1,5 +1,8 @@
 """Offline tests: no bot credentials or live requests."""
 import io
+import csv
+from email import policy
+from email.parser import BytesParser
 import json
 import os
 import unittest
@@ -46,6 +49,85 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(json.loads(req.data), {"chat_id": 123, "text": "test",
                                       "allow_paid_broadcast": False, "link_preview_options": {"is_disabled": True}})
 
+    def test_csv_all_rows_order_fields_and_spreadsheet_safety(self):
+        entries = [{"board": "company", "title": f"Review {n}", "decision": "review",
+                    "review_category": "stretch_only", "locations": ["Bengaluru", "Karnātaka"],
+                    "minimum_experience_years": 2.0, "matched_skills": ["Java", "SQL"],
+                    "reasons": ["2 years, stretch"], "source_url": "https://jobs.lever.co/company/example"}
+                   for n in range(31)]
+        entries.extend([{"company": 'Company, "Inc"', "title": "Engineer", "decision": "recommended",
+                         "minimum_experience_years": 0.0, "matched_skills": ["Python"],
+                         "source_url": "https://jobs.ashbyhq.com/company/example"},
+                        {"title": "  =HYPERLINK(\"evil\")", "decision": "recommended",
+                         "company": "+formula", "reasons": ["\t@unsafe"], "source_url": "https://evil.example/job"},
+                        {"title": "Third", "decision": "recommended"},
+                        {"title": "Fourth", "decision": "recommended"},
+                        {"title": "Excluded", "decision": "filtered"}])
+        data = telegram.format_csv({"shortlist": entries})
+        self.assertTrue(data.startswith(b"\xef\xbb\xbf"))
+        rows = list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
+        self.assertEqual(len(rows), 35)
+        self.assertEqual([r["Recommendation status"] for r in rows[:4]], ["recommended"] * 4)
+        self.assertEqual(rows[0]["Company"], 'Company, "Inc"')
+        self.assertEqual(rows[0]["Required experience (years)"], "0.0")
+        self.assertEqual(rows[1]["Company"], "'+formula")
+        self.assertTrue(rows[1]["Job title"].startswith("'="))
+        self.assertEqual(rows[1]["Review reasons"], "'@unsafe")
+        self.assertEqual(rows[1]["Application link"], "")
+        self.assertEqual(rows[1]["Required experience (years)"], "")
+        self.assertEqual(rows[4]["Location"], "Bengaluru, Karnātaka")
+        self.assertEqual(rows[4]["Matched skills"], "Java, SQL")
+        self.assertEqual(rows[-1]["Review reasons"], "2 years, stretch")
+        empty = list(csv.reader(io.StringIO(telegram.format_csv({"shortlist": []}).decode("utf-8-sig"))))
+        self.assertEqual(empty, [list(telegram.CSV_COLUMNS)])
+
+    def test_document_upload_multipart_free_and_exact_bytes(self):
+        client, opener = self.client({"ok": True, "result": {"message_id": 10, "chat": {"id": 123},
+                                        "document": {"file_id": "dummy-file"}}})
+        data = telegram.format_csv({"shortlist": []})
+        self.assertEqual(client.send_document(123, "Job_Search_2026-12-25.csv", data), 10)
+        req = opener.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/sendDocument"))
+        self.assertEqual(req.get_method(), "POST")
+        msg = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {req.get_header('Content-type')}\r\nMIME-Version: 1.0\r\n\r\n".encode() + req.data)
+        parts = {part.get_param("name", header="content-disposition"): part for part in msg.iter_parts()}
+        self.assertEqual(parts["allow_paid_broadcast"].get_payload(decode=True), b"false")
+        self.assertEqual(parts["chat_id"].get_payload(decode=True), b"123")
+        self.assertEqual(parts["document"].get_filename(), "Job_Search_2026-12-25.csv")
+        self.assertEqual(parts["document"].get_payload(decode=True), data)
+
+    def test_document_rejections_are_bounded_and_not_retried(self):
+        client, opener = self.client({"ok": True, "result": {"message_id": 10, "chat": {"id": 123}}})
+        for filename, data in [("../private.csv", b"x"), ("Job_Search_TEST.csv", b""),
+                               ("Job_Search_TEST.csv", b"x" * (telegram.MAX_CSV_BYTES + 1))]:
+            with self.assertRaises(telegram.TelegramError):
+                client.send_document(123, filename, data)
+        opener.open.assert_not_called()
+        with self.assertRaises(telegram.TelegramError) as exc:
+            client.send_document(123, "Job_Search_TEST.csv", b"header")
+        self.assertEqual(exc.exception.outcome, "delivery_unknown")
+        opener.open.assert_called_once()
+        opener.reset_mock()
+        opener.open.side_effect = URLError(TOKEN)
+        with self.assertRaises(telegram.TelegramError) as exc:
+            client.send_document(123, "Job_Search_TEST.csv", b"header")
+        self.assertEqual(exc.exception.outcome, "delivery_unknown")
+        self.assertNotIn(TOKEN, str(exc.exception))
+        opener.open.assert_called_once()
+
+    def test_csv_check_mode_uses_empty_test_file(self):
+        with patch.object(telegram, "credentials", return_value=(TOKEN, 123)), \
+             patch.object(telegram, "TelegramClient") as factory, patch.object(telegram.time, "sleep") as sleep, \
+             patch("sys.stdout", new=io.StringIO()):
+            client = factory.return_value
+            client.send.return_value = 9
+            client.send_document.return_value = 10
+            self.assertEqual(telegram.main(["--test-report"]), 0)
+            client.send.assert_called_once()
+            client.send_document.assert_called_once_with(123, "Job_Search_TEST.csv", telegram.format_csv({"shortlist": []}))
+            sleep.assert_called_once_with(1.1)
+
     def test_rejection_and_ambiguous_response_never_leak_secret(self):
         for error, outcome in [(HTTPError("https://api.telegram.org/bot"+TOKEN, 429, TOKEN, {}, None), "failed"),
                                (URLError(TOKEN), "delivery_unknown")]:
@@ -91,6 +173,10 @@ class TelegramTests(unittest.TestCase):
         self.assertNotIn("evil.example", digest)
         self.assertLessEqual(telegram.units(digest), telegram.MAX_TEXT_UNITS)
         self.assertIn("more in your local run report", digest)
+        attached = telegram.format_digest({"status": "success", "shortlist": entries,
+                                           "reports": {"shortlist_csv": "Job_Search_2026-12-25.csv"}})
+        self.assertIn("more in the complete CSV report (attachment follows)", attached)
+        self.assertLessEqual(telegram.units(attached), telegram.MAX_TEXT_UNITS)
 
     def test_combined_source_coverage_digest(self):
         report = {"status": "partial", "stages": {"import": "completed"},
