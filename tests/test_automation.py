@@ -15,6 +15,7 @@ from test_verification import FakeOpener, greenhouse, gh_payload
 from verification.ats import ATSClient
 from verification.engine import read_reports, verify_candidates
 from discovery.company_monitor import load_registry, monitor
+from persistence.importer import read_report, lifecycle_document
 
 
 class AutomationTests(unittest.TestCase):
@@ -62,6 +63,12 @@ class AutomationTests(unittest.TestCase):
                 int(args[args.index("--max-requests") + 1]),
                 opener=FakeOpener([gh_payload(id=n) for n in ids])))
             out.write_text(json.dumps(verified))
+        elif module == "persistence.importer" and "--lifecycle-output" in args:
+            payload = read_report(Path(args[0]))
+            rows = [{**{key: r[key] for key in ("provider", "board", "external_job_id")},
+                     "tag": "new" if r["verification_status"] == "published" else "unavailable"}
+                    for r in payload["jobs"]]
+            Path(args[args.index("--lifecycle-output") + 1]).write_text(json.dumps(lifecycle_document(payload, rows)))
         return 0
 
     def run_main(self, extra=None, *, mock=None, key=True):
@@ -107,6 +114,40 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(rows[0]["Company"], "Example employer")
         self.assertEqual(rows[0]["Required experience (years)"], "1.0")
         self.assertIn("Java", rows[0]["Matched skills"])
+        self.assertEqual(rows[0]["Tag"], "New")
+        self.assertEqual(s["lifecycle"]["shortlist_counts"], {"new": 1, "updated": 0, "existing": 0})
+
+    def test_history_tags_export_existing_and_no_import_unknown(self):
+        def existing(module, args, **kwargs):
+            result = self.fake_module(module, args, **kwargs)
+            if module == "persistence.importer" and "--lifecycle-output" in args:
+                p = Path(args[args.index("--lifecycle-output") + 1])
+                doc = json.loads(p.read_text())
+                for row in doc["jobs"]:
+                    if row["tag"] == "new":
+                        row["tag"] = "existing"
+                p.write_text(json.dumps(doc))
+            return result
+        self.assertEqual(self.run_main(["--database", "exampledb"], mock=existing), 0)
+        s = self.summaries()[0]
+        self.assertEqual(s["shortlist"][0]["tag"], "existing")
+        self.assertEqual(s["lifecycle"]["shortlist_counts"]["existing"], 1)
+        self.assertIn("No new or updated", runner.telegram.format_digest(s))
+        self.assertEqual(self.run_main(["--no-import"]), 0)
+        pilot = next(x for x in self.summaries() if x["stages"]["import"] == "skipped")
+        self.assertEqual(pilot["shortlist"][0]["tag"], "unknown")
+
+    def test_history_failure_does_not_undo_import_or_label_job_new(self):
+        def missing_history(module, args, **kwargs):
+            if module == "persistence.importer" and "--lifecycle-output" in args:
+                return 2
+            return self.fake_module(module, args, **kwargs)
+        self.assertEqual(self.run_main(["--database", "exampledb"], mock=missing_history), 2)
+        s = self.summaries()[0]
+        self.assertEqual(s["stages"]["import"], "completed")
+        self.assertEqual(s["lifecycle"]["status"], "unavailable")
+        self.assertEqual(s["shortlist"][0]["tag"], "unknown")
+        self.assertTrue(Path(s["reports"]["shortlist_csv"]).exists())
 
     def test_csv_send_failure_preserves_acknowledged_digest_and_import(self):
         with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)), \
