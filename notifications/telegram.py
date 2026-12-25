@@ -22,7 +22,7 @@ MAX_RESULTS = 6
 MAX_RESPONSE = 2 * 1024 * 1024
 MAX_CSV_BYTES = 2 * 1024 * 1024
 CSV_COLUMNS = ("Company", "Job title", "Location", "Required experience (years)",
-               "Matched skills", "Recommendation status", "Review category",
+               "Matched skills", "Tag", "Recommendation status", "Review category",
                "Review reasons", "Application link")
 CSV_FILENAME = r"Job_Search_(?:\d{4}-\d{2}-\d{2}|TEST)\.csv"
 
@@ -198,8 +198,15 @@ def shortlist_entries(report: dict) -> list[dict]:
     entries = entries if isinstance(entries, list) else []
     entries = [j for j in entries if isinstance(j, dict) and j.get("decision") in ("recommended", "review")]
     priority = {"stretch_only": 0, "stretch_and_uncertain": 1, "uncertain": 2}
-    entries.sort(key=lambda j: (j["decision"] != "recommended", priority.get(j.get("review_category"), 3)))
+    lifecycle_priority = {"new": 0, "updated": 1, "existing": 2}
+    entries.sort(key=lambda j: (j["decision"] != "recommended",
+                                lifecycle_priority.get(j.get("tag"), 3), priority.get(j.get("review_category"), 3)))
     return entries
+
+
+def lifecycle_tag(job: dict) -> str:
+    tag = job.get("tag")
+    return tag if tag in ("new", "updated", "existing") else "unknown"
 
 
 def csv_cell(value: object) -> str:
@@ -229,6 +236,7 @@ def format_csv(report: dict) -> bytes:
             csv_cell(joined(job.get("locations"))),
             minimum if type(minimum) in (int, float) and 0 <= minimum < 100 else "",
             csv_cell(joined(job.get("matched_skills"))),
+            lifecycle_tag(job).title(),
             job["decision"],
             csv_cell(job.get("review_category")),
             csv_cell(joined(job.get("reasons"), "; ")),
@@ -273,14 +281,31 @@ def format_digest(report: dict) -> str:
     if status != "success":
         lines.append("Run needs attention. Check the local report.")
     entries = shortlist_entries(report)
+    history = report.get("lifecycle")
+    tagged = isinstance(history, dict) and history.get("status") == "complete"
+    display_entries = entries
+    if tagged:
+        counts = {tag: sum(lifecycle_tag(j) == tag for j in entries) for tag in ("new", "updated", "existing")}
+        lines.append(f"New: {counts['new']} | Updated: {counts['updated']} | Existing: {counts['existing']}")
+        if history.get("newly_closed"):
+            lines.append(f"Previously published jobs now unavailable: {history['newly_closed']} (not shortlisted)")
+        display_entries = [j for j in entries if lifecycle_tag(j) in ("new", "updated")]
+    elif isinstance(history, dict):
+        lines.append("History comparison unavailable; job tags are Unknown.")
     if not entries:
         lines.append("No shortlisted jobs in this run." if isinstance(verification, dict) else "No verified shortlist available.")
+    elif tagged and not display_entries:
+        lines.append("No new or updated shortlisted jobs; existing jobs remain in the full report.")
+    elif tagged:
+        lines.append("New and updated shortlisted jobs (new to our records, not necessarily newly posted):")
     else:
         lines.append("Shortlist from this run (not necessarily new):")
     shown = 0
-    for job in entries[:MAX_RESULTS]:
+    for job in display_entries[:MAX_RESULTS]:
         tag = "Recommended" if job["decision"] == "recommended" else (
             "Stretch review" if job.get("review_category") == "stretch_only" else "Manual review")
+        if tagged:
+            tag = lifecycle_tag(job).title() + " | " + tag
         name = clean(job.get("board"), 80)
         title = clean(job.get("title"), 130)
         locations = job.get("locations")
