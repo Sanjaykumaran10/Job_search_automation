@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
@@ -17,7 +18,8 @@ from discovery.engine import Profile, generate_queries, select_queries
 from discovery.company_monitor import (DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAULT_DAILY_BOARD_REQUESTS,
                                        choose_boards, load_registry)
 from discovery.providers import PROVIDERS, TAVILY_COUNTRIES
-from persistence.importer import read_report, database_options, database_args, validate_database
+from persistence.importer import (read_report, database_options, database_args, validate_database,
+                                  read_lifecycle, job_identity)
 from verification.matching import MatchProfile
 from notifications import telegram
 
@@ -314,27 +316,47 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         company_names = {(c.provider, c.board.casefold()): c.company
                          for c in (registry or []) if c.status == "configured"}
         result["shortlist"] = [
-            {"board": r["board"],
+            {"provider": r["provider"], "board": r["board"], "external_job_id": r["external_job_id"],
              "company": (r["posting"].get("company_name") or
                          company_names.get((r["provider"], r["board"].casefold()), r["board"])),
              "title": r["posting"]["title"], "locations": r["posting"]["locations"],
-             "decision": r["decision"], "review_category": r.get("review_category"),
+             "decision": r["decision"], "review_category": r.get("review_category"), "tag": "unknown",
              "minimum_experience_years": r["details"].get("minimum_experience_years"),
              "matched_skills": r["details"].get("matched_skills", []),
              "source_url": r["source_url"], "reasons": r["details"]["reasons"]}
             for r in payload["jobs"] if r["decision"] in ("recommended", "review")
         ]
+        result["lifecycle"] = {"status": "not_checked", "notice": "No historical comparison completed."}
+        history_incomplete = False
         if opts.no_import:
             result["stages"]["import"] = "skipped"
         else:
             result["stages"]["import"] = "running"
             write_json(summary_path, result)
-            import_args = [str(vpath), *database_args(opts)]
+            lifecycle_path = run_dir / "job-lifecycle.json"
+            import_args = [str(vpath), *database_args(opts), "--lifecycle-output", str(lifecycle_path)]
             icode = run_module("persistence.importer", import_args)
-            if icode != 0:
+            if icode not in (0, 2):
                 raise ValueError("database import failed; saved verification can be imported separately")
             result["stages"]["import"] = "completed"
-        code = 2 if dcode != 0 or vcode == 2 or company_incomplete else 0
+            try:
+                if icode == 2:
+                    raise ValueError("Lifecycle export failed after import")
+                history = read_lifecycle(lifecycle_path, payload)
+                tags = {job_identity(j): j["tag"] for j in history["jobs"]}
+                for entry in result["shortlist"]:
+                    entry["tag"] = tags[job_identity(entry)]
+                counts = Counter(j["tag"] for j in result["shortlist"])
+                result["lifecycle"] = {"status": "complete",
+                    "shortlist_counts": {tag: counts[tag] for tag in ("new", "updated", "existing")},
+                    "newly_closed": sum(j["tag"] == "closed" for j in history["jobs"])}
+                result["reports"]["lifecycle"] = str(lifecycle_path)
+            except (OSError, ValueError, KeyError):
+                # Import already committed. Keep the CSV/digest but do not
+                # guess that unavailable historical comparisons mean new jobs.
+                history_incomplete = True
+                result["lifecycle"] = {"status": "unavailable", "notice": "History tags could not be verified."}
+        code = 2 if dcode != 0 or vcode == 2 or company_incomplete or history_incomplete else 0
         result["status"] = "partial" if code == 2 else "success"
     except KeyboardInterrupt:
         if result is not None:
