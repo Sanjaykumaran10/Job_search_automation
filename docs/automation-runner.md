@@ -116,7 +116,18 @@ Each run creates a unique directory inside Git-ignored `reports/automation/`:
 - Job_Search_YYYY-MM-DD.csv: every recommended or review job from the validated
   current run (UTC run-start date, UTF-8 BOM); attached to Telegram if enabled.
   A pilot also saves this file without any notification, and no CSV is produced
-  before the verification report has been validated.
+  before the verification report has been validated. The Tag column is
+  New, Updated, Existing, or Unknown.
+- job-lifecycle.json: for a successful tagged import, exact ATS identities
+  and tags for definitive observations, including newly confirmed closed
+  or previously unavailable jobs. Classification checks only earlier
+  observations, ignores changing provider timestamps and location list order,
+  and does not treat missing candidates as closed. The import transaction
+  reads the existing history with existing grants; no schema migration.
+  The preflight exercises the comparison on synthetic and stored observations
+  without changing the database. If the lifecycle file cannot be verified
+  after import, the runner preserves the import and CSV with Unknown tags
+  and reports partial status. No-import pilots label tags Unknown.
 - discovery-profile.json and verification-profile.json: private snapshots of
   the non-secret matching/search settings used in the run.
 
