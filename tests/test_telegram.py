@@ -55,7 +55,7 @@ class TelegramTests(unittest.TestCase):
                     "minimum_experience_years": 2.0, "matched_skills": ["Java", "SQL"],
                     "reasons": ["2 years, stretch"], "source_url": "https://jobs.lever.co/company/example"}
                    for n in range(31)]
-        entries.extend([{"company": 'Company, "Inc"', "title": "Engineer", "decision": "recommended",
+        entries.extend([{"company": 'Company, "Inc"', "title": "Engineer", "decision": "recommended", "tag": "new",
                          "minimum_experience_years": 0.0, "matched_skills": ["Python"],
                          "source_url": "https://jobs.ashbyhq.com/company/example"},
                         {"title": "  =HYPERLINK(\"evil\")", "decision": "recommended",
@@ -70,16 +70,36 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual([r["Recommendation status"] for r in rows[:4]], ["recommended"] * 4)
         self.assertEqual(rows[0]["Company"], 'Company, "Inc"')
         self.assertEqual(rows[0]["Required experience (years)"], "0.0")
+        self.assertEqual(rows[0]["Tag"], "New")
         self.assertEqual(rows[1]["Company"], "'+formula")
         self.assertTrue(rows[1]["Job title"].startswith("'="))
         self.assertEqual(rows[1]["Review reasons"], "'@unsafe")
         self.assertEqual(rows[1]["Application link"], "")
         self.assertEqual(rows[1]["Required experience (years)"], "")
+        self.assertEqual(rows[1]["Tag"], "Unknown")
         self.assertEqual(rows[4]["Location"], "Bengaluru, Karnātaka")
         self.assertEqual(rows[4]["Matched skills"], "Java, SQL")
         self.assertEqual(rows[-1]["Review reasons"], "2 years, stretch")
         empty = list(csv.reader(io.StringIO(telegram.format_csv({"shortlist": []}).decode("utf-8-sig"))))
         self.assertEqual(empty, [list(telegram.CSV_COLUMNS)])
+
+    def test_lifecycle_digest_highlights_changes_but_csv_keeps_all(self):
+        entries = [{"board": "example", "title": "Repeat role", "decision": "recommended", "tag": "existing"},
+                   {"board": "example", "title": "New role", "decision": "review", "tag": "new"},
+                   {"board": "example", "title": "Changed role", "decision": "recommended", "tag": "updated"}]
+        report = {"status": "success", "shortlist": entries,
+                  "lifecycle": {"status": "complete", "newly_closed": 1},
+                  "reports": {"shortlist_csv": "Job_Search_2026-12-25.csv"},
+                  "stages": {"import": "completed"}}
+        digest = telegram.format_digest(report)
+        self.assertIn("New: 1 | Updated: 1 | Existing: 1", digest)
+        self.assertIn("New | Manual review", digest)
+        self.assertIn("Updated | Recommended", digest)
+        self.assertIn("Previously published jobs now unavailable: 1", digest)
+        self.assertNotIn("Repeat role", digest)
+        self.assertIn("1 more in the complete CSV report", digest)
+        rows = list(csv.DictReader(io.StringIO(telegram.format_csv(report).decode("utf-8-sig"))))
+        self.assertEqual({r["Tag"] for r in rows}, {"New", "Updated", "Existing"})
 
     def test_document_upload_multipart_free_and_exact_bytes(self):
         client, opener = self.client({"ok": True, "result": {"message_id": 10, "chat": {"id": 123},
