@@ -83,7 +83,7 @@ class TelegramTests(unittest.TestCase):
         empty = list(csv.reader(io.StringIO(telegram.format_csv({"shortlist": []}).decode("utf-8-sig"))))
         self.assertEqual(empty, [list(telegram.CSV_COLUMNS)])
 
-    def test_lifecycle_digest_highlights_changes_but_csv_keeps_all(self):
+    def test_lifecycle_digest_and_csv_omit_unchanged_jobs(self):
         entries = [{"board": "example", "title": "Repeat role", "decision": "recommended", "tag": "existing"},
                    {"board": "example", "title": "New role", "decision": "review", "tag": "new"},
                    {"board": "example", "title": "Changed role", "decision": "recommended", "tag": "updated"}]
@@ -97,9 +97,34 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("Updated | Recommended", digest)
         self.assertIn("Previously published jobs now unavailable: 1", digest)
         self.assertNotIn("Repeat role", digest)
-        self.assertIn("1 more in the complete CSV report", digest)
+        self.assertNotIn("more in the daily CSV report", digest)
+        self.assertIn("Existing: 1 (excluded)", digest)
         rows = list(csv.DictReader(io.StringIO(telegram.format_csv(report).decode("utf-8-sig"))))
-        self.assertEqual({r["Tag"] for r in rows}, {"New", "Updated", "Existing"})
+        self.assertEqual({r["Tag"] for r in rows}, {"New", "Updated"})
+        self.assertEqual({r["Job title"] for r in rows}, {"New role", "Changed role"})
+        self.assertEqual(len(report["shortlist"]), 3)
+
+    def test_unchanged_only_day_has_no_daily_rows(self):
+        report = {"status": "success", "stages": {"import": "completed"},
+                  "lifecycle": {"status": "complete"},
+                  "shortlist": [{"title": "Repeat role", "decision": "recommended", "tag": "existing"}]}
+        self.assertEqual(telegram.daily_shortlist_entries(report), [])
+        self.assertEqual(list(csv.DictReader(io.StringIO(telegram.format_csv(report).decode("utf-8-sig")))), [])
+        digest = telegram.format_digest(report)
+        self.assertIn("No new or updated shortlisted jobs", digest)
+        self.assertNotIn("Repeat role", digest)
+        self.assertNotIn("more in", digest)
+
+    def test_missing_history_withholds_daily_list_but_pilot_keeps_diagnostics(self):
+        entries = [{"title": "Possibly repeated role", "decision": "review", "tag": "unknown"}]
+        report = {"status": "partial", "stages": {"import": "completed"},
+                  "lifecycle": {"status": "unavailable"}, "shortlist": entries}
+        self.assertEqual(telegram.daily_shortlist_entries(report), [])
+        self.assertIn("Daily shortlist withheld", telegram.format_digest(report))
+        self.assertNotIn("Possibly repeated role", telegram.format_digest(report))
+        pilot = {**report, "stages": {"import": "skipped"}, "lifecycle": {"status": "not_checked"}}
+        self.assertEqual(telegram.daily_shortlist_entries(pilot), entries)
+        self.assertEqual(len(list(csv.DictReader(io.StringIO(telegram.format_csv(pilot).decode("utf-8-sig"))))), 1)
 
     def test_document_upload_multipart_free_and_exact_bytes(self):
         client, opener = self.client({"ok": True, "result": {"message_id": 10, "chat": {"id": 123},
@@ -195,7 +220,7 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("more in your local run report", digest)
         attached = telegram.format_digest({"status": "success", "shortlist": entries,
                                            "reports": {"shortlist_csv": "Job_Search_2026-12-25.csv"}})
-        self.assertIn("more in the complete CSV report (attachment follows)", attached)
+        self.assertIn("more in the daily CSV report (attachment follows)", attached)
         self.assertLessEqual(telegram.units(attached), telegram.MAX_TEXT_UNITS)
 
     def test_combined_source_coverage_digest(self):

@@ -133,9 +133,13 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(s["shortlist"][0]["tag"], "existing")
         self.assertEqual(s["lifecycle"]["shortlist_counts"]["existing"], 1)
         self.assertIn("No new or updated", runner.telegram.format_digest(s))
+        self.assertEqual(s["csv_export"]["rows"], 0)
+        rows = list(csv.DictReader(io.StringIO(Path(s["reports"]["shortlist_csv"]).read_text(encoding="utf-8-sig"))))
+        self.assertEqual(rows, [])
         self.assertEqual(self.run_main(["--no-import"]), 0)
         pilot = next(x for x in self.summaries() if x["stages"]["import"] == "skipped")
         self.assertEqual(pilot["shortlist"][0]["tag"], "unknown")
+        self.assertEqual(pilot["csv_export"]["rows"], 1)
 
     def test_history_failure_does_not_undo_import_or_label_job_new(self):
         def missing_history(module, args, **kwargs):
@@ -148,6 +152,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(s["lifecycle"]["status"], "unavailable")
         self.assertEqual(s["shortlist"][0]["tag"], "unknown")
         self.assertTrue(Path(s["reports"]["shortlist_csv"]).exists())
+        self.assertEqual(s["csv_export"]["rows"], 0)
 
     def test_csv_send_failure_preserves_acknowledged_digest_and_import(self):
         with patch("automation.runner.telegram.credentials", return_value=("synthetic", 123)), \

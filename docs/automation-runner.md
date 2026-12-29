@@ -62,7 +62,7 @@ caching can reduce actual requests. Explicit caps apply even when more jobs exis
 
 The two live discovery files pass through a single official verification and
 deduplication stage (company candidates first), a single optional import,
-and an optional Telegram digest plus a complete shortlist CSV. A validated report with usable results
+and an optional Telegram digest plus a daily new/updated shortlist CSV. A validated report with usable results
 still proceeds if the other source fails; the overall run is partial and exits
 2. If neither source produces usable work, or a report is inconsistent, the
 run fails. A truncated company candidate list is also marked partial.
@@ -114,11 +114,12 @@ Each run creates a unique directory inside Git-ignored `reports/automation/`:
 - verification.json: complete verification report.
 - run-summary.json: stage statuses, counts, manual-review/recommended shortlist,
   error/notice if applicable, original file paths and timestamps.
-- Job_Search_YYYY-MM-DD.csv: every recommended or review job from the validated
-  current run (UTC run-start date, UTF-8 BOM); attached to Telegram if enabled.
-  A pilot also saves this file without any notification, and no CSV is produced
-  before the verification report has been validated. The Tag column is
-  New, Updated, Existing, or Unknown.
+- Job_Search_YYYY-MM-DD.csv: only New or Updated recommended/review jobs from
+  the validated current run (UTC run-start date, UTF-8 BOM); attached to Telegram
+  if enabled. Existing jobs remain in the full JSON shortlist and database.
+  A zero-change day produces a header-only CSV. A no-import pilot saves its full
+  diagnostic shortlist with Unknown tags, without a production notification.
+  No CSV is produced before verification has been validated.
 - job-lifecycle.json: for a successful tagged import, exact ATS identities
   and tags for definitive observations, including newly confirmed closed
   or previously unavailable jobs. Classification checks only earlier
@@ -127,8 +128,9 @@ Each run creates a unique directory inside Git-ignored `reports/automation/`:
   reads the existing history with existing grants; no schema migration.
   The preflight exercises the comparison on synthetic and stored observations
   without changing the database. If the lifecycle file cannot be verified
-  after import, the runner preserves the import and CSV with Unknown tags
-  and reports partial status. No-import pilots label tags Unknown.
+  after import, the runner preserves the import and full Unknown-tagged JSON
+  shortlist, withholds daily rows (header-only CSV), and reports partial status.
+  No-import pilots label tags Unknown.
 - discovery-profile.json and verification-profile.json: private snapshots of
   the non-secret matching/search settings used in the run.
 

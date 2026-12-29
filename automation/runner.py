@@ -491,15 +491,16 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 result["pipeline_status"] = result["status"]
                 csv_path = None
                 if "shortlist" in result:
-                    # Derived only from the validated report; a zero-match run
-                    # still has a header-only CSV. Save for local/cloud artifacts.
+                    # Keep the complete audit shortlist in the JSON summary, but
+                    # export only new/updated jobs after a successful history check.
+                    # Zero-change runs get a header-only CSV.
                     try:
                         filename = "Job_Search_" + result["started_at"][:10] + ".csv"
                         target = run_dir / filename
                         target.write_bytes(telegram.format_csv(result))
                         csv_path = target
                         result["reports"]["shortlist_csv"] = str(target)
-                        result["csv_export"] = {"status": "saved", "rows": len(result["shortlist"])}
+                        result["csv_export"] = {"status": "saved", "rows": len(telegram.daily_shortlist_entries(result))}
                     except (OSError, ValueError, telegram.TelegramError):
                         result["csv_export"] = {"status": "failed", "error": "CSV report could not be saved"}
                         if code == 0:
