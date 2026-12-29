@@ -1,4 +1,4 @@
-"""Send a job-search digest and complete CSV to a paired private Telegram chat."""
+"""Send a job-search digest and daily shortlist CSV to a paired private Telegram chat."""
 from __future__ import annotations
 
 import argparse
@@ -155,7 +155,7 @@ class TelegramClient:
         marker = ("--" + boundary + "\r\n").encode("ascii")
         caption = ("TEST ONLY: CSV delivery check. No job search was performed."
                    if filename == "Job_Search_TEST.csv" else
-                   "Complete shortlist from this run (recommended and review; not necessarily new).")
+                   "Daily shortlist: unchanged vacancies excluded when history is verified.")
         parts = []
         for name, value in (("chat_id", str(chat_id)), ("allow_paid_broadcast", "false"), ("caption", caption)):
             parts.append(marker + f'Content-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8"))
@@ -217,6 +217,25 @@ def lifecycle_tag(job: dict) -> str:
     return tag if tag in ("new", "updated", "existing") else "unknown"
 
 
+def daily_shortlist_entries(report: dict) -> list[dict]:
+    """Keep audit history separate from the user-facing daily shortlist.
+
+    A no-import pilot is diagnostic and retains its unclassified candidates.
+    When an actual import/comparison fails, withhold the daily list rather
+    than sending potentially repeated jobs as new. The raw summary retains all.
+    """
+    entries = shortlist_entries(report)
+    history = report.get("lifecycle")
+    stages = report.get("stages")
+    if isinstance(history, dict):
+        if history.get("status") == "complete":
+            return [j for j in entries if lifecycle_tag(j) in ("new", "updated")]
+        if not (history.get("status") == "not_checked" and isinstance(stages, dict)
+                and stages.get("import") == "skipped"):
+            return []
+    return entries
+
+
 def csv_cell(value: object) -> str:
     # Treat employer-controlled fields as text rather than spreadsheet formulas.
     if isinstance(value, str):
@@ -232,11 +251,11 @@ def joined(value: object, sep: str = ", ") -> str:
 
 
 def format_csv(report: dict) -> bytes:
-    """All verified recommended/review jobs, without the digest's six-job cap."""
+    """All daily new/updated jobs, without the digest's six-job cap."""
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
     writer.writerow(CSV_COLUMNS)
-    for job in shortlist_entries(report):
+    for job in daily_shortlist_entries(report):
         minimum = job.get("minimum_experience_years")
         writer.writerow([
             csv_cell(job.get("company") or job.get("board")),
@@ -285,7 +304,7 @@ def format_digest(report: dict) -> str:
         counts = counts if isinstance(counts, dict) else {}
         decisions = decisions if isinstance(decisions, dict) else {}
         lines += [f"Published postings: {counts.get('published', 0)}",
-                  f"Recommended: {decisions.get('recommended', 0)} | Review: {decisions.get('review', 0)}"]
+                  f"All assessed — Recommended: {decisions.get('recommended', 0)} | Review: {decisions.get('review', 0)}"]
         if isinstance(company, dict):
             lines.append(f"Duplicate candidates removed: {verification.get('duplicates_removed', 0)}")
     if stages.get("import") not in ("completed", "skipped"):
@@ -295,22 +314,23 @@ def format_digest(report: dict) -> str:
     entries = shortlist_entries(report)
     history = report.get("lifecycle")
     tagged = isinstance(history, dict) and history.get("status") == "complete"
-    display_entries = entries
+    display_entries = daily_shortlist_entries(report)
     if tagged:
         counts = {tag: sum(lifecycle_tag(j) == tag for j in entries) for tag in ("new", "updated", "existing")}
-        lines.append(f"New: {counts['new']} | Updated: {counts['updated']} | Existing: {counts['existing']}")
+        lines.append(f"New: {counts['new']} | Updated: {counts['updated']} | Existing: {counts['existing']} (excluded)")
         if history.get("newly_closed"):
             lines.append(f"Previously published jobs now unavailable: {history['newly_closed']} (not shortlisted)")
-        display_entries = [j for j in entries if lifecycle_tag(j) in ("new", "updated")]
     elif isinstance(history, dict):
         lines.append("History comparison unavailable; job tags are Unknown.")
+        if entries and not display_entries:
+            lines.append("Daily shortlist withheld to avoid duplicate jobs; see the saved run summary.")
     if not entries:
         lines.append("No shortlisted jobs in this run." if isinstance(verification, dict) else "No verified shortlist available.")
     elif tagged and not display_entries:
-        lines.append("No new or updated shortlisted jobs; existing jobs remain in the full report.")
+        lines.append("No new or updated shortlisted jobs; unchanged jobs excluded from the daily list.")
     elif tagged:
         lines.append("New and updated shortlisted jobs (new to our records, not necessarily newly posted):")
-    else:
+    elif display_entries:
         lines.append("Shortlist from this run (not necessarily new):")
     shown = 0
     for job in display_entries[:MAX_RESULTS]:
@@ -334,10 +354,10 @@ def format_digest(report: dict) -> str:
             break
         lines += block
         shown += 1
-    if len(entries) > shown:
-        remaining = len(entries) - shown
+    if len(display_entries) > shown:
+        remaining = len(display_entries) - shown
         if isinstance(report.get("reports"), dict) and report["reports"].get("shortlist_csv"):
-            lines.append(f"\n{remaining} more in the complete CSV report (attachment follows).")
+            lines.append(f"\n{remaining} more in the daily CSV report (attachment follows).")
         else:
             lines.append(f"\n{remaining} more in your local run report.")
     lines.append("\nReview official job requirements before applying.")
