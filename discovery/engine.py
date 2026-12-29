@@ -55,6 +55,7 @@ class Profile:
     max_queries: int = 12
     freshness: str | None = None
     search_provider: str = "tavily"
+    balanced_web: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "Profile":
@@ -89,7 +90,10 @@ class Profile:
         provider = raw.get("search_provider", "tavily")
         if not isinstance(provider, str) or provider not in PROVIDERS:
             raise ValueError(f"search_provider must be one of {', '.join(PROVIDERS)}")
-        return cls(items("roles"), items("locations"), scopes, country, lang, count, budget, freshness, provider)
+        balanced = raw.get("balanced_web", False)
+        if type(balanced) is not bool or (balanced and ("web" not in scopes or len(scopes) < 2)):
+            raise ValueError("balanced_web needs both general web and ATS scopes")
+        return cls(items("roles"), items("locations"), scopes, country, lang, count, budget, freshness, provider, balanced)
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,12 @@ def generate_queries(profile: Profile) -> list[SearchQuery]:
             # Stick to documented phrase and site: search syntax.
             phrase = '"' + role.replace('"', ' ') + '"'
             queries.append(SearchQuery(role, location, scope, f"{phrase} {location} {SCOPES[scope]}"))
+    if profile.balanced_web:
+        web = [q for q in queries if q.scope == "web"]
+        ats = [q for q in queries if q.scope != "web"]
+        # Each six-request window includes three general and three ATS
+        # queries. Revisit web combinations while cycling all ATS scopes.
+        return [q for i, a in enumerate(ats) for q in (web[i % len(web)], a)]
     return queries
 
 
@@ -208,10 +218,11 @@ def parse_candidate(result: dict, query: SearchQuery) -> Candidate | None:
         if not re.search(r"(?:^|[./_-])(careers?|jobs?|vacanc(?:y|ies)|positions?|requisitions?)(?:$|[./_?=-])",
                          host + "/" + path.lstrip("/"), re.I):
             return None
-        if not re.search(r"\b(engineer|developer|sde|software|backend|programmer)\b", title, re.I):
+        role_text = title + " " + snippet
+        if not re.search(r"\b(engineer|developer|sde|software|backend|programmer)\b", role_text, re.I):
             # Also support configurable roles outside the default software profile.
             words = re.findall(r"\w+", query.role.lower())
-            if not words or not all(re.search(r"\b" + re.escape(w) + r"\b", title.lower()) for w in words):
+            if not words or not all(re.search(r"\b" + re.escape(w) + r"\b", title.lower()) for w in words) and not re.search(r"\b(careers?|jobs?|vacancies|open positions)\b", title, re.I):
                 return None
         filtered = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True)
                     if not k.lower().startswith("utm_") and k.lower() not in TRACKING]

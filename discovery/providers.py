@@ -140,7 +140,7 @@ class TavilySearch(JsonSearchProvider):
         if DOMAINS[query.scope]:
             params["include_domains"] = list(DOMAINS[query.scope])
             params["include_domains_mode"] = "restrict"
-        if profile.freshness:
+        if profile.freshness and not (profile.balanced_web and query.scope == "web"):
             params["time_range"] = TIME_RANGES[profile.freshness]
         if profile.country in TAVILY_COUNTRIES:
             params["country"] = TAVILY_COUNTRIES[profile.country]
