@@ -81,6 +81,37 @@ class AutomationTests(unittest.TestCase):
     def summaries(self):
         return [json.loads(p.read_text()) for p in self.root.glob("*/run-summary.json")]
 
+    def test_optional_jooble_missing_key_does_not_change_main_run(self):
+        self.assertEqual(self.run_main(["--jooble", "--no-import"]), 0)
+        report = self.summaries()[0]
+        self.assertEqual(report["stages"]["jooble"], "skipped")
+        self.assertEqual(report["jooble"]["queries_attempted"], 0)
+        self.assertFalse(any(call[0] == "discovery.jooble" for call in self.calls))
+
+    def test_jooble_official_candidate_deduped_and_portal_leads_excluded(self):
+        from discovery import jooble
+        def fake(module, args, **kwargs):
+            if module == "discovery.jooble":
+                self.assertEqual(kwargs.get("search_key"), "JOOBLE_API_KEY")
+                from discovery.engine import SearchQuery
+                rows = [
+                    {"id": 1, "link": greenhouse()["source_url"], "title": "Backend Engineer"},
+                    {"id": 2, "link": "https://in.jooble.org/jdp/2", "title": "Java Developer"},
+                ]
+                report = jooble.collect(lambda q: rows, jooble.query_plan()[:1])
+                Path(args[args.index("--output") + 1]).write_text(json.dumps(report))
+                return 0
+            return self.fake_module(module, args, **kwargs)
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "test", "JOOBLE_API_KEY": "test-jooble"}, clear=True):
+            with patch("automation.runner.run_module", side_effect=fake), patch("sys.stdout", new=io.StringIO()):
+                code = runner.main(self.args + ["--jooble", "--jooble-max-queries", "1", "--no-import"])
+        self.assertEqual(code, 0)
+        report = self.summaries()[0]
+        self.assertEqual(report["jooble"]["lead_count"], 1)
+        self.assertEqual(report["verification"]["duplicates_removed"], 1)
+        self.assertEqual(len(report["shortlist"]), 1)
+        self.assertNotIn("in.jooble.org", json.dumps(report["shortlist"]))
+
     def test_dry_run_no_credentials_or_writes(self):
         self.assertEqual(self.run_main(["--dry-run", "--no-import"], key=False), 0)
         self.assertFalse(self.root.exists())
