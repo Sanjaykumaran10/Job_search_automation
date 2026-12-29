@@ -16,6 +16,7 @@ import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
 from discovery.direct_careers import SITES, BY_HOST
+from discovery import jooble
 from urllib.parse import urlsplit
 from discovery.company_monitor import (DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAULT_DAILY_BOARD_REQUESTS,
                                        choose_boards, load_registry)
@@ -26,7 +27,7 @@ from verification.ats import MAX_REQUESTS, MAX_CANDIDATES
 from verification.matching import MatchProfile
 from notifications import telegram
 
-SECRET_NAMES = {adapter.KEY_ENV for adapter in PROVIDERS.values()}
+SECRET_NAMES = {adapter.KEY_ENV for adapter in PROVIDERS.values()} | {jooble.KEY_ENV}
 DEFAULT_ROOT = Path("reports/automation")
 
 
@@ -250,6 +251,12 @@ def plan(opts, profile: Profile, root: Path, offset: int, match_profile=None, re
         result["direct_careers"] = {"sites": [site.careers_url for site in SITES],
                                     "additional_tavily_credits": 0,
                                     "unknown_sites": "unverified leads only"}
+    if opts.jooble:
+        if profile.country != "IN":
+            raise ValueError("Jooble discovery requires the India search profile")
+        result["jooble"] = {"queries_planned": opts.jooble_max_queries,
+                            "queries": [jooble.parameters(q) for q in jooble.query_plan()[:opts.jooble_max_queries]],
+                            "tavily_credits_used": 0, "portal_links": "unverified review queue only"}
     if registry is not None:
         selected, _, eligible = choose_boards(registry, 0, MAX_DAILY_BOARDS, match_profile)
         if len(selected) != eligible:
@@ -298,6 +305,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         input_count = 0
         company_incomplete = False
         direct_incomplete = False
+        jooble_incomplete = False
         if registry is not None:
             cpath = run_dir / "company-discovery.json"
             registry_config = run_dir / "company-registry.json"
@@ -385,6 +393,57 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 else:
                     inputs.append(str(dpath))
                     input_count += report["candidate_count"]
+        if opts.jooble:
+            jp = run_dir / "jooble-discovery.json"
+            planned_count = planned["jooble"]["queries_planned"]
+            if not os.environ.get(jooble.KEY_ENV, "").strip():
+                result["stages"]["jooble"] = "skipped"
+                result["jooble"] = {"status": "skipped", "reason": "JOOBLE_API_KEY not configured",
+                                    "queries_attempted": 0, "queries_planned": planned_count,
+                                    "candidate_count": 0, "lead_count": 0}
+            else:
+                result["stages"]["jooble"] = "running"
+                write_json(summary_path, result)
+                jcode = run_module("discovery.jooble", ["--max-queries", str(planned_count), "--output", str(jp)],
+                                   search_key=jooble.KEY_ENV)
+                try:
+                    jr = read_json(jp)
+                    if (jr.get("schema_version") != 1 or jr.get("mode") != "live"
+                            or jr.get("source") != "jooble"
+                            or jr.get("status") != {0: "success", 1: "failed", 2: "partial"}.get(jcode)
+                            or jr.get("queries_planned") != planned_count
+                            or type(jr.get("queries_attempted")) is not int
+                            or type(jr.get("queries_completed")) is not int
+                            or not 0 <= jr["queries_completed"] <= jr["queries_attempted"] <= planned_count
+                            or (jcode == 0 and jr["queries_completed"] != planned_count)
+                            or not isinstance(jr.get("candidates"), list)
+                            or jr.get("candidate_count") != len(jr["candidates"])
+                            or len(jr["candidates"]) > jooble.MAX_OFFICIAL_CANDIDATES
+                            or not all(isinstance(c, dict) and c.get("provider") in
+                                       {"greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "pinpoint", "workable", "direct"}
+                                       for c in jr["candidates"])
+                            or not isinstance(jr.get("unverified_leads"), list)
+                            or jr.get("lead_count") != len(jr["unverified_leads"])
+                            or jr["lead_count"] > planned_count * jooble.RESULTS_PER_QUERY
+                            or jr.get("tavily_credits_used") != 0
+                            or (jcode == 1 and (jr["candidates"] or jr["unverified_leads"]))):
+                        raise ValueError("Inconsistent Jooble report")
+                    result["reports"]["jooble_discovery"] = str(jp)
+                    result["stages"]["jooble"] = jr["status"]
+                    result["jooble"] = {k: jr[k] for k in
+                        ("status", "queries_planned", "queries_attempted", "queries_completed",
+                         "candidate_count", "lead_count", "duplicates_removed", "tavily_credits_used")}
+                    jooble_incomplete = jcode != 0
+                    if jcode in (0, 2) and jr["candidate_count"]:
+                        # ATS and reviewed direct URLs are independently verified.
+                        # Portal-only links never enter the vacancy import.
+                        inputs.append(str(jp))
+                        input_count += jr["candidate_count"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    jooble_incomplete = True
+                    result["stages"]["jooble"] = "failed"
+                    result["jooble"] = {"status": "failed", "reason": "Jooble report missing or invalid",
+                                        "queries_planned": planned_count, "candidate_count": 0, "lead_count": 0}
         if not inputs:
             raise ValueError("No usable discovery report; neither source completed usable work")
         if dcode == 0:
@@ -463,7 +522,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 # guess that unavailable historical comparisons mean new jobs.
                 history_incomplete = True
                 result["lifecycle"] = {"status": "unavailable", "notice": "History tags could not be verified."}
-        code = 2 if dcode != 0 or vcode == 2 or company_incomplete or direct_incomplete or history_incomplete else 0
+        code = 2 if dcode != 0 or vcode == 2 or company_incomplete or direct_incomplete or jooble_incomplete or history_incomplete else 0
         result["status"] = "partial" if code == 2 else "success"
     except KeyboardInterrupt:
         if result is not None:
@@ -561,6 +620,8 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--include-remote", action="store_true",
                         help="add remote-in-country or worldwide discovery and allow up to twice the configured query cap")
     parser.add_argument("--max-requests", type=int, default=25)
+    parser.add_argument("--jooble", action="store_true", help="optional India Jooble discovery; portal results are review leads only")
+    parser.add_argument("--jooble-max-queries", type=int, default=jooble.MAX_QUERIES)
     parser.add_argument("--direct-careers", action="store_true", help="opt in to reviewed official careers pages and balanced open-web search")
     parser.add_argument("--company-monitor", action="store_true", help="also scan all configured company boards before web search")
     parser.add_argument("--company-registry", type=Path, default=DEFAULT_REGISTRY)
@@ -573,6 +634,7 @@ def main(args: list[str] | None = None) -> int:
     opts = parser.parse_args(args)
     try:
         if ((opts.max_queries is not None and not 1 <= opts.max_queries <= 100)
+                or not 1 <= opts.jooble_max_queries <= jooble.MAX_QUERIES
                 or not 1 <= opts.max_requests <= MAX_REQUESTS or not 1 <= opts.company_max_requests <= MAX_REQUESTS
                 or not 1 <= opts.company_max_candidates <= MAX_CANDIDATES):
             raise ValueError("invalid query, ATS request or company candidate budget")
