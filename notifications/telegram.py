@@ -298,6 +298,15 @@ def format_digest(report: dict) -> str:
     if isinstance(direct, dict):
         lines.append(f"Direct careers pages: {direct.get('sites_completed', 0)}/{direct.get('sites_planned', 0)} | Vacancy cards: {direct.get('candidate_count', 0)}")
         lines.append(f"New site review leads: {report.get('career_site_lead_count', 0)} (unverified; see run artifact)")
+    jooble = report.get("jooble")
+    if isinstance(jooble, dict):
+        if jooble.get("status") == "skipped":
+            lines.append("Jooble: skipped (API key not set).")
+        elif jooble.get("status") == "failed":
+            lines.append("Jooble: failed; check private run report.")
+        else:
+            lines.append(f"Jooble: {jooble.get('queries_completed', 0)}/{jooble.get('queries_planned', 0)} queries | Official-link candidates: {jooble.get('candidate_count', 0)}")
+            lines.append(f"Jooble portal leads: {jooble.get('lead_count', 0)} (unverified; private run artifact, not daily shortlist)")
     if isinstance(verification, dict):
         counts = verification.get("verification_counts", {})
         decisions = verification.get("decision_counts", {})
