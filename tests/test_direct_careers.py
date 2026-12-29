@@ -226,6 +226,20 @@ class DirectCareerTests(unittest.TestCase):
             self.assertIn(PLSQL, Path(summary["reports"]["shortlist_csv"]).read_text(encoding="utf-8-sig"))
             self.assertEqual(json.loads(Path(summary["reports"]["career_site_leads"]).read_text())["leads"][0]["status"], "unverified")
 
+    def test_non_engineering_direct_roles_are_filtered(self):
+        page = HTML.replace("</body>", """
+          <article><h3>Digital Marketing Executive</h3><p>Experience: 1 to 2 years</p>
+          <div>Chennai (OMR)</div><a href="/career-portal?role=digital-marketing-executive">Apply now</a></article>
+          <article><h3>UI/UX Designer</h3><p>Experience: 1 to 3 years</p>
+          <div>Chennai (OMR)</div><a href="/career-portal?role=ui-ux-designer">Apply now</a></article>
+          </body>""")
+        result = verify_candidates(scan(lambda site: page)["candidates"], PROFILE, ATSClient(1),
+                                   direct_client=DirectClient(lambda site: page))
+        self.assertEqual(result["verification_counts"], {"published": 4})
+        self.assertEqual(result["decision_counts"], {"filtered": 2, "review": 2})
+        self.assertEqual({x["external_job_id"] for x in result["jobs"] if x["decision"] == "filtered"},
+                         {"digital-marketing-executive", "ui-ux-designer"})
+
     def test_title_rules(self):
         self.assertEqual(role_fit("PL/SQL Developer"), "match")
         self.assertEqual(role_fit("Senior Oracle Developer"), "mismatch")

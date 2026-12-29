@@ -64,6 +64,7 @@ SENIOR = re.compile(r"\b(?:senior|sr\.?|staff|principal|lead|director|manager|ar
 OTHER_ROLE = re.compile(r"\b(?:front[ -]?end|dev[ -]?ops|sre|site reliability|research|quality assurance|qa|"
                         r"test engineer|data engineer|machine learning engineer|sales|pre-sales|solutions? architect|"
                         r"support engineer|security engineer|network engineer|intern(?:ship)?|apprentice|"
+                        r"digital marketing|marketing executive|(?:ui\s*/\s*ux|ui[ -]ux|ux|ui|graphic) designer|"
                         r"software (?:development )?engineer in test|sdet\d*|"
                         r"(?:ai[ /-]+)?ml[ /-]*ops|machine learning ops|content developer|"
                         r"(?:salesforce|shopify) (?:developer|engineer|administrator)|"

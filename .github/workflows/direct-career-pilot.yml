@@ -40,6 +40,9 @@ jobs:
           expected = {"software-developer", "plsql-developer"}
           found = {j["external_job_id"] for j in result["jobs"] if j["verification_status"] == "published"
                    and j["decision"] in ("review", "recommended")}
+          irrelevant = {"qa-engineer", "digital-marketing-executive", "ui-ux-designer"}
+          if found & irrelevant:
+              raise SystemExit("Unrelated roles entered the candidate shortlist")
           if not expected <= found:
               raise SystemExit("Expected roles not confirmed by live public recheck; inspect before activation")
           PY
