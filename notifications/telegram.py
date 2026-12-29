@@ -189,6 +189,9 @@ def job_url(value: object) -> str:
         if url.scheme == "https" and not url.username and not url.password and url.port in (None,443):
             if url.hostname in trusted:
                 return value
+            from discovery.direct_careers import parse_application
+            if parse_application(value):
+                return value
             from discovery.engine import SearchQuery, parse_candidate
             parsed = parse_candidate({"url": value, "title": "Verified job"}, SearchQuery("", "", "web", "report"))
             if parsed and parsed.provider in {"smartrecruiters", "pinpoint", "workable"}:
@@ -272,6 +275,10 @@ def format_digest(report: dict) -> str:
         web = report.get("discovery")
         if isinstance(web, dict):
             lines.append(f"Web search candidates: {web.get('candidate_count', 0)}")
+    direct = report.get("direct_discovery")
+    if isinstance(direct, dict):
+        lines.append(f"Direct careers pages: {direct.get('sites_completed', 0)}/{direct.get('sites_planned', 0)} | Vacancy cards: {direct.get('candidate_count', 0)}")
+        lines.append(f"New site review leads: {report.get('career_site_lead_count', 0)} (unverified; see run artifact)")
     if isinstance(verification, dict):
         counts = verification.get("verification_counts", {})
         decisions = verification.get("decision_counts", {})
@@ -311,7 +318,7 @@ def format_digest(report: dict) -> str:
             "Stretch review" if job.get("review_category") == "stretch_only" else "Manual review")
         if tagged:
             tag = lifecycle_tag(job).title() + " | " + tag
-        name = clean(job.get("board"), 80)
+        name = clean(job.get("company") or job.get("board"), 80)
         title = clean(job.get("title"), 130)
         locations = job.get("locations")
         location = clean(", ".join(x for x in locations if isinstance(x,str)), 110) if isinstance(locations, list) else ""

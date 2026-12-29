@@ -71,7 +71,7 @@ OTHER_ROLE = re.compile(r"\b(?:front[ -]?end|dev[ -]?ops|sre|site reliability|re
                         r"firmware|embedded|functional safety)\b", re.I)
 TARGET = re.compile(r"\b(?:software\s+(?:development\s+)?(?:engineer|developer)|back[ -]?end\s+"
                     r"(?:software\s+)?(?:engineer|developer)|java\s+(?:software\s+)?(?:engineer|developer)|"
-                    r"sde(?:\s*[-–]?\s*[12i]{1,2})?|application developer)\b", re.I)
+                    r"sde(?:\s*[-–]?\s*[12i]{1,2})?|application developer|(?:pl\s*/\s*sql|plsql|oracle|sql|database) developer)\b", re.I)
 FULLSTACK = re.compile(r"\bfull[ -]?stack\b", re.I)
 BACKEND_PRODUCT = re.compile(r"\bproduct\s+engineer\s*[,–—:-]?\s*back[ -]?end\b", re.I)
 APPLICATION_ENGINEER = re.compile(r"\bapplication\s+engineer\b", re.I)

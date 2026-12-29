@@ -15,6 +15,8 @@ import subprocess
 import sys
 
 from discovery.engine import Profile, generate_queries, select_queries
+from discovery.direct_careers import SITES, BY_HOST
+from urllib.parse import urlsplit
 from discovery.company_monitor import (DEFAULT_REGISTRY, MAX_DAILY_BOARDS, DEFAULT_DAILY_BOARD_REQUESTS,
                                        choose_boards, load_registry)
 from discovery.providers import PROVIDERS, TAVILY_COUNTRIES
@@ -50,7 +52,10 @@ def read_json(path: Path) -> dict:
 
 
 def fingerprint(profile: Profile) -> str:
-    return hashlib.sha256(json.dumps(asdict(profile), sort_keys=True).encode()).hexdigest()
+    data = asdict(profile)
+    if not data["balanced_web"]:
+        del data["balanced_web"]  # preserve existing checkpoint fingerprint
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def include_remote(profile: Profile, match_profile: MatchProfile) -> Profile:
@@ -68,6 +73,67 @@ def include_remote(profile: Profile, match_profile: MatchProfile) -> Profile:
     return replace(profile, locations=(*profile.locations, label),
                    max_queries=min(100, 2 * profile.max_queries))
 
+
+
+def expand_direct_profile(profile: Profile, match_profile: MatchProfile):
+    """Opt-in target expansion for the personal India job-search workflow."""
+    if profile.country != "IN" or match_profile.country != "IN":
+        raise ValueError("The direct-career pilot targets the configured India profile")
+    def unique(values):
+        return tuple(dict.fromkeys(values))
+    roles = unique((*profile.roles, "Software Developer", "Backend Developer", "Java Developer",
+                    "PL/SQL Developer", "Oracle Developer"))
+    locations = unique((*profile.locations, "Bengaluru India", "Chennai India", "Coimbatore India"))
+    if len(roles) > 20 or len(locations) > 20:
+        raise ValueError("Expanded discovery profile exceeds role or location cap")
+    scopes = unique((*profile.scopes, "web"))
+    if len(scopes) == 1:
+        raise ValueError("Direct careers requires at least one ATS scope")
+    profile = replace(profile, roles=roles, locations=locations, scopes=scopes, balanced_web=True)
+    match_profile = replace(match_profile, locations=unique((*match_profile.locations,
+                            "Bengaluru", "Bangalore", "Chennai", "Coimbatore")))
+    return profile, match_profile
+
+
+def site_leads(report):
+    """Keep unknown public career URLs as unverified research leads only."""
+    leads = []
+    seen = set()
+    for c in report.get("candidates", []):
+        if not isinstance(c, dict) or c.get("provider") != "web":
+            continue
+        url = c.get("source_url")
+        if not isinstance(url, str):
+            continue
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if parsed.scheme != "https" or not parsed.hostname or parsed.hostname in BY_HOST or url in seen:
+            continue
+        seen.add(url)
+        leads.append({"url": url, "title_hint": c.get("title_hint"), "matched_queries": c.get("matched_queries"),
+                      "status": "unverified", "next_step": "Review official employer ownership and public listing before registering"})
+    return leads
+
+
+def direct_report(path, code):
+    report = read_json(path)
+    candidates, sites = report.get("candidates"), report.get("sites")
+    if (report.get("schema_version") != 1 or report.get("mode") != "live"
+            or report.get("source") != "direct_careers"
+            or report.get("status") != {0: "success", 1: "failed", 2: "partial"}.get(code)
+            or report.get("sites_planned") != len(SITES)
+            or not isinstance(sites, list) or len(sites) != len(SITES)
+            or not all(isinstance(site, dict) and site.get("status") in {"success", "error"} for site in sites)
+            or report.get("sites_completed") != sum(s.get("status") == "success" for s in sites)
+            or not isinstance(candidates, list) or report.get("candidate_count") != len(candidates)
+            or report.get("tavily_credits_used") != 0
+            or not all(isinstance(c, dict) and c.get("provider") == "direct" for c in candidates)
+            or (code == 0 and report["sites_completed"] != len(SITES))
+            or (code == 1 and (candidates or report["sites_completed"]))):
+        raise ValueError("Direct careers child returned inconsistent report")
+    return report
 
 def offset_for(root: Path, profile: Profile) -> int:
     path = root / "rotation.json"
@@ -180,6 +246,10 @@ def plan(opts, profile: Profile, root: Path, offset: int, match_profile=None, re
         "database_target": ("local" if opts.host in ("localhost", "127.0.0.1", "::1") else "neon") if not opts.no_import else None,
         "reports_directory": str(root),
     }
+    if opts.direct_careers:
+        result["direct_careers"] = {"sites": [site.careers_url for site in SITES],
+                                    "additional_tavily_credits": 0,
+                                    "unknown_sites": "unverified leads only"}
     if registry is not None:
         selected, _, eligible = choose_boards(registry, 0, MAX_DAILY_BOARDS, match_profile)
         if len(selected) != eligible:
@@ -227,6 +297,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
         inputs = []
         input_count = 0
         company_incomplete = False
+        direct_incomplete = False
         if registry is not None:
             cpath = run_dir / "company-discovery.json"
             registry_config = run_dir / "company-registry.json"
@@ -259,12 +330,31 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 if ccode in (0, 2):
                     inputs.append(str(cpath))
                     input_count += creport["candidate_count"]
+        if opts.direct_careers:
+            direct_path = run_dir / "direct-discovery.json"
+            result["stages"]["direct_discovery"] = "running"
+            result["reports"]["direct_discovery"] = str(direct_path)
+            write_json(summary_path, result)
+            direct_code = run_module("discovery.direct_careers", ["--output", str(direct_path)])
+            if direct_code == 1 and not direct_path.exists():
+                direct_incomplete = True
+                result["stages"]["direct_discovery"] = "failed"
+                result["direct_discovery"] = {"sites_planned": len(SITES), "sites_completed": 0, "candidate_count": 0}
+            else:
+                direct = direct_report(direct_path, direct_code)
+                result["stages"]["direct_discovery"] = direct["status"]
+                result["direct_discovery"] = {k: direct[k] for k in (
+                    "sites_planned", "sites_completed", "candidate_count", "tavily_credits_used")}
+                direct_incomplete = direct_code != 0
+                if direct_code in (0, 2):
+                    inputs.append(str(direct_path))
+                    input_count += direct["candidate_count"]
         result["stages"]["discovery"] = "running"
         write_json(summary_path, result)
         discovery_args = ["--profile", str(discovery_config), "--query-offset", str(offset),
                           "--max-queries", str(planned["queries_planned"]), "--output", str(dpath)]
         dcode = run_module("discovery.engine", discovery_args, search_key=PROVIDERS[profile.search_provider].KEY_ENV)
-        if dcode == 1 and registry is None:
+        if dcode == 1 and registry is None and not opts.direct_careers:
             raise ValueError("discovery failed; no ATS or database stage was run")
         if dcode == 1 and not dpath.exists():
             result["stages"]["discovery"] = "failed"
@@ -276,9 +366,25 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
             result["discovery"] = {k: report.get(k) for k in (
                 "queries_attempted", "queries_completed", "candidate_count", "duplicates_removed",
                 "estimated_search_credits", "provider_reported_credits")}
+            if opts.direct_careers:
+                leads_path = run_dir / "career-site-leads.json"
+                leads = site_leads(report)
+                write_json(leads_path, {"schema_version": 1, "status": "unverified", "leads": leads})
+                result["reports"]["career_site_leads"] = str(leads_path)
+                result["career_site_lead_count"] = len(leads)
             if dcode in (0, 2):
-                inputs.append(str(dpath))
-                input_count += report["candidate_count"]
+                if opts.direct_careers:
+                    # Unsupported general-web leads belong in the manual queue,
+                    # not in the official vacancy verification coverage metric.
+                    eligible = [c for c in report["candidates"] if c.get("provider") != "web"]
+                    eligible_path = run_dir / "verification-discovery.json"
+                    write_json(eligible_path, {**report, "candidates": eligible, "candidate_count": len(eligible)})
+                    result["reports"]["verification_discovery"] = str(eligible_path)
+                    inputs.append(str(eligible_path))
+                    input_count += len(eligible)
+                else:
+                    inputs.append(str(dpath))
+                    input_count += report["candidate_count"]
         if not inputs:
             raise ValueError("No usable discovery report; neither source completed usable work")
         if dcode == 0:
@@ -357,7 +463,7 @@ def execute(opts, profile: Profile, match_profile: MatchProfile, root: Path, off
                 # guess that unavailable historical comparisons mean new jobs.
                 history_incomplete = True
                 result["lifecycle"] = {"status": "unavailable", "notice": "History tags could not be verified."}
-        code = 2 if dcode != 0 or vcode == 2 or company_incomplete or history_incomplete else 0
+        code = 2 if dcode != 0 or vcode == 2 or company_incomplete or direct_incomplete or history_incomplete else 0
         result["status"] = "partial" if code == 2 else "success"
     except KeyboardInterrupt:
         if result is not None:
@@ -454,6 +560,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--include-remote", action="store_true",
                         help="add remote-in-country or worldwide discovery and allow up to twice the configured query cap")
     parser.add_argument("--max-requests", type=int, default=25)
+    parser.add_argument("--direct-careers", action="store_true", help="opt in to reviewed official careers pages and balanced open-web search")
     parser.add_argument("--company-monitor", action="store_true", help="also scan all configured company boards before web search")
     parser.add_argument("--company-registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--company-max-requests", type=int, default=DEFAULT_DAILY_BOARD_REQUESTS)
@@ -473,6 +580,8 @@ def main(args: list[str] | None = None) -> int:
         match_profile = MatchProfile.load(opts.verification_profile)
         if opts.include_remote:
             profile = include_remote(profile, match_profile)
+        if opts.direct_careers:
+            profile, match_profile = expand_direct_profile(profile, match_profile)
         root = opts.reports_dir.resolve()
         offset = offset_for(root, profile)
         registry = load_registry(opts.company_registry) if opts.company_monitor else None
@@ -491,10 +600,13 @@ def main(args: list[str] | None = None) -> int:
         key = PROVIDERS[profile.search_provider].KEY_ENV
         if not os.environ.get(key, "").strip() and registry is None:
             raise ValueError(f"{key} is not set in this terminal; no search was run")
-        if remote:
+        if remote or (opts.direct_careers and not opts.no_import):
             validate_database(opts, live=True)
-            if run_module("persistence.importer", ["--check-connection", *database_args(opts)]) != 0:
-                raise ValueError("Neon connectivity or grants check failed; no search was run")
+            check_args = ["--check-connection", *database_args(opts)]
+            if opts.direct_careers:
+                check_args.append("--require-direct")
+            if run_module("persistence.importer", check_args) != 0:
+                raise ValueError("Database connection, grants or provider migration check failed; no search was run")
         return execute(opts, profile, match_profile, root, offset, planned, registry)
     except (ValueError, OSError, telegram.TelegramError) as exc:
         print(f"Automation error: {exc}", file=sys.stderr)

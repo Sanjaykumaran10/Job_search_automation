@@ -12,6 +12,8 @@ import sys
 from discovery.engine import SearchQuery, parse_candidate
 from .ats import ATSClient, Posting, SUPPORTED, Verification, safe_https, CACHED_BOARD_PROVIDERS, MAX_REQUESTS
 from .matching import DEFAULT_PROFILE, MatchProfile, assess
+from discovery.direct_careers import parse_application
+from .direct import DirectClient
 
 
 def read_reports(paths: list[Path]) -> list[dict]:
@@ -40,6 +42,15 @@ def identity(raw: object) -> tuple[dict, str | None]:
         "source_url": safe_https(raw.get("source_url")),
         "title_hint": title[:300] if isinstance(title, str) else None,
     }
+    if provider == "direct":
+        parsed = parse_application(record["source_url"])
+        if not parsed:
+            return record, "Invalid reviewed direct-career source URL"
+        site, slug = parsed
+        if (record["board"], record["external_job_id"], record["key"]) != (
+                site.host, slug, f"direct:{site.host}:{slug}"):
+            return record, "Direct-career identity fields do not match source URL"
+        return record, None
     if provider == "web":
         if not record["source_url"] or record["key"] != "web:" + record["source_url"]:
             return record, "Invalid web candidate identity"
@@ -57,7 +68,8 @@ def identity(raw: object) -> tuple[dict, str | None]:
 
 
 def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client: ATSClient,
-                      *, dry_run: bool = False) -> dict:
+                      *, dry_run: bool = False, direct_client=None) -> dict:
+    direct_client = direct_client or DirectClient()
     records = []
     seen = set()
     request_keys = set()
@@ -83,6 +95,13 @@ def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client:
             result = Verification("invalid", error)
         elif provider == "web":
             result = Verification("unsupported", "General web page is not yet supported for official vacancy verification")
+        elif provider == "direct":
+            if board.casefold() in blocked:
+                result = Verification("excluded", "Company board excluded by profile")
+            elif dry_run:
+                result = Verification("not_checked", "Dry run; eligible for official careers-page recheck")
+            else:
+                result = direct_client.verify(candidate["source_url"])
         elif board.casefold() in blocked:
             result = Verification("excluded", "Company/aggregator board excluded by profile")
         elif dry_run:
@@ -95,8 +114,13 @@ def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client:
                   "verification_reason": result.reason,
                   "posting": asdict(result.posting) if result.posting else None}
         if result.status == "published" and result.posting:
-            board_info["published_candidates"] += 1
+            if board_info is not None:
+                board_info["published_candidates"] += 1
             record.update(assess(result.posting, profile))
+            if provider == "direct" and record["decision"] in {"recommended", "review"}:
+                record["decision"] = "review"
+                record["review_category"] = "uncertain"
+                record["reasons"].append("Official vacancy card confirmed; review full requirements in candidate portal")
         else:
             decision = "filtered" if result.status in {"excluded", "not_found", "unlisted", "deadline_passed"} else "not_evaluated"
             record.update({"decision": decision, "reasons": [result.reason]})
@@ -115,6 +139,7 @@ def verify_candidates(raw_candidates: list[dict], profile: MatchProfile, client:
         "distinct_candidates": len(records),
         "ats_requests_attempted": client.requests,
         "ats_request_limit": client.max_requests,
+        "direct_sites_rechecked": direct_client.sites_attempted,
         "verification_counts": verifications,
         "decision_counts": decisions,
         "discovered_boards": list(boards.values()),
@@ -154,7 +179,7 @@ def reassess_report(path: Path, profile: MatchProfile) -> dict:
         state = record["verification_status"]
         if state == "published":
             candidate, error = identity(record)
-            if error or candidate["provider"] not in SUPPORTED:
+            if error or candidate["provider"] not in SUPPORTED | {"direct"}:
                 raise ValueError("published record has invalid posting identity")
             data = record.get("posting")
             if (not isinstance(data, dict) or not isinstance(data.get("title"), str)
@@ -171,6 +196,10 @@ def reassess_report(path: Path, profile: MatchProfile) -> dict:
             except TypeError:
                 raise ValueError("invalid stored posting fields") from None
             record.update(assess(posting, profile))
+            if candidate["provider"] == "direct" and record["decision"] in {"recommended", "review"}:
+                record["decision"] = "review"
+                record["review_category"] = "uncertain"
+                record["reasons"].append("Official vacancy card confirmed; review full requirements in candidate portal")
             if candidate["board"].casefold() in blocked:
                 record.update(decision="filtered", reasons=["Board excluded by current profile"], review_category=None)
         else:

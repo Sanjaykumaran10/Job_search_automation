@@ -385,6 +385,7 @@ def main(args: list[str] | None = None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="validate and count records without psql")
     modes.add_argument("--check-connection", action="store_true", help="verify access and grants without importing records")
+    parser.add_argument("--require-direct", action="store_true", help="preflight: require the direct provider migration")
     parser.add_argument("--lifecycle-output", type=Path, help="save lifecycle tags for the imported observation")
     database_options(parser)
     opts = parser.parse_args(args)
@@ -392,11 +393,29 @@ def main(args: list[str] | None = None) -> int:
         if opts.lifecycle_output and (opts.dry_run or opts.check_connection or opts.report is None
                                      or opts.lifecycle_output.exists()):
             raise ValueError("Lifecycle output requires a live import and a new file path")
+        if opts.require_direct and not opts.check_connection:
+            raise ValueError("--require-direct is only valid with --check-connection")
         if opts.check_connection:
             if opts.report is not None:
                 raise ValueError("--check-connection does not accept a report")
             args, env = connection(opts)
-            result = subprocess.run(args + ["-c", CHECK_SQL], env=env, check=False)
+            sql = CHECK_SQL
+            if opts.require_direct:
+                sql += """
+DO $direct_check$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='job_intel.ats_jobs'::regclass
+          AND conname='ats_jobs_provider_check'
+          AND pg_get_constraintdef(oid) LIKE '%''direct''%'
+    ) THEN
+        RAISE EXCEPTION 'Apply database/job_intel_v3_direct.sql as owner before direct-career import';
+    END IF;
+END;
+$direct_check$;
+"""
+            result = subprocess.run(args + ["-c", sql], env=env, check=False)
             return 0 if result.returncode == 0 else 1
         if opts.report is None:
             raise ValueError("specify a full saved verification report")

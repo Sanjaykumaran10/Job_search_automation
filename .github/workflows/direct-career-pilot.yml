@@ -1,0 +1,45 @@
+name: Direct careers pilot (read-only)
+on:
+  push:
+    branches: ['feature/direct-career-discovery']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Offline regression tests
+        run: python -m unittest discover -s tests -q
+      - name: Public RedCloud read-only pilot (no search credits)
+        run: |
+          python - <<'PY'
+          from discovery.direct_careers import scan
+          from verification.direct import DirectClient
+          from verification.engine import verify_candidates
+          from verification.ats import ATSClient
+          from verification.matching import MatchProfile
+          report = scan()
+          print("Sites:", report["sites"])
+          if report["status"] != "success":
+              raise SystemExit("Public scan inconclusive; do not activate production")
+          profile = MatchProfile(1.7, .5, ("Chennai", "Bengaluru", "Coimbatore"), "IN", True,
+                                 ("Java", "SQL", "Oracle", "PL/SQL"), ())
+          result = verify_candidates(report["candidates"], profile, ATSClient(1), direct_client=DirectClient())
+          print("Verification:", result["verification_counts"])
+          for job in result["jobs"]:
+              if job["verification_status"] == "published":
+                  print(job["posting"]["title"], job["decision"], job["source_url"])
+          expected = {"software-developer", "plsql-developer"}
+          found = {j["external_job_id"] for j in result["jobs"] if j["verification_status"] == "published"
+                   and j["decision"] in ("review", "recommended")}
+          if not expected <= found:
+              raise SystemExit("Expected roles not confirmed by live public recheck; inspect before activation")
+          PY
