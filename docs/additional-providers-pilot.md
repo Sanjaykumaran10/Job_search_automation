@@ -27,7 +27,7 @@ python -m discovery.additional_providers --source remote --output reports/additi
 # Set both Adzuna credentials privately in your environment before running:
 python -m discovery.additional_providers --source adzuna --city Bengaluru --role 'software engineer' --output reports/adzuna-pilot.json
 # Optional comparison with a private existing automation summary:
-python -m discovery.additional_providers --source remote --baseline reports/automation/EXISTING_RUN/summary.json --output reports/additional-remote-pilot.json
+python -m discovery.additional_providers --source remote --baseline reports/automation/EXISTING_RUN/run-summary.json --output reports/additional-remote-pilot.json
 ```
 
 Choose a single query role from `software engineer`, `software developer`,
